@@ -198,6 +198,17 @@ func TestRaceNotRunYetStaysOnSchedule(t *testing.T) {
 	expectPage(t, m, PageSeason)
 }
 
+func TestBackFromDriverLoadsResults(t *testing.T) {
+	newAPI(t)
+	m, cmd := start(PageWDC)
+	settle(m, cmd)
+	settle(m, press(m, tea.KeyEnter))
+	expectPage(t, m, PageDriver)
+	settle(m, press(m, tea.KeyEscape))
+	expectPage(t, m, PageResults)
+	expectView(t, m, "George Russell")
+}
+
 func TestMissingTeamAndResult(t *testing.T) {
 	api := newAPI(t)
 	api.bodies["/driverstandings/"] = strings.Replace(standings, `{"name":"Mercedes"}`, "", 1)

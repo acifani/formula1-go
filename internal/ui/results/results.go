@@ -74,6 +74,12 @@ func (m model) Update(msg tea.Msg) (page.Model, tea.Cmd) {
 				}
 			}
 		}
+	case driver.BackMsg:
+		// The driver may have been opened from the standings, before this
+		// page loaded anything.
+		if m.err != nil || !m.hasRace() {
+			return m, fetchRows
+		}
 	case LoadDone:
 		if msg.err != nil {
 			m.err = msg.err
