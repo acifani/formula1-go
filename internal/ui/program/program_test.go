@@ -229,3 +229,11 @@ func TestSlowResponseIsIgnored(t *testing.T) {
 	expectPage(t, m, PageWDC)
 	expectView(t, m, "Russell")
 }
+
+func TestHTTPErrorIsShown(t *testing.T) {
+	api := newAPI(t)
+	delete(api.bodies, "/driverstandings/")
+	m, cmd := start(PageWDC)
+	settle(m, cmd)
+	expectView(t, m, "404 Not Found")
+}

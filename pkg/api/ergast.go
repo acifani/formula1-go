@@ -93,6 +93,10 @@ func apiCall(url string, v interface{}) error {
 	}
 	defer res.Body.Close()
 
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		return fmt.Errorf("Error while contacting APIs:\n%s", res.Status)
+	}
+
 	err = json.NewDecoder(res.Body).Decode(v)
 	if err != nil {
 		return fmt.Errorf("Error while reading API response:\n%v", err)
