@@ -81,11 +81,14 @@ func (m model) View() string {
 func LoadResults(year, round string) tea.Cmd {
 	return func() tea.Msg {
 		results, err := api.GetQualifyingResult(year, round)
-		if len(results.Races) > 0 {
-			return LoadDone{data: results, err: err}
+		if err != nil {
+			return LoadDone{err: err}
 		}
-
-		return nil
+		// The session has not taken place yet: stay on the current page.
+		if len(results.Races) == 0 {
+			return nil
+		}
+		return LoadDone{data: results}
 	}
 }
 

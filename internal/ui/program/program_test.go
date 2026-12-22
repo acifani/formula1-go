@@ -1,0 +1,152 @@
+package program
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/acifani/formula1-go/internal/ui"
+)
+
+// fakeAPI answers requests from the body registered for the end of their
+// path. With down set, every request fails.
+type fakeAPI struct {
+	down     bool
+	bodies   map[string]string
+	schedule string // the path of this one is just the current season
+}
+
+var schedulePath = regexp.MustCompile(`/f1/\d+/$`)
+
+func (f *fakeAPI) RoundTrip(req *http.Request) (*http.Response, error) {
+	if f.down {
+		return nil, errors.New("offline")
+	}
+	if schedulePath.MatchString(req.URL.Path) {
+		return respond(200, f.schedule), nil
+	}
+	for suffix, body := range f.bodies {
+		if strings.HasSuffix(req.URL.Path, suffix) {
+			return respond(200, body), nil
+		}
+	}
+	return respond(404, "{}"), nil
+}
+
+func respond(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func raceTable(races ...string) string {
+	return `{"MRData":{"RaceTable":{"season":"2026","round":"1","Races":[` + strings.Join(races, ",") + `]}}}`
+}
+
+const (
+	raceResult = `{"round":"1","raceName":"Australian Grand Prix","Results":[{"number":"63","positionText":"1","Driver":{"driverId":"russell","givenName":"George","familyName":"Russell"},"Constructor":{"name":"Mercedes"}}]}`
+	standings  = `{"MRData":{"StandingsTable":{"season":"2026","StandingsLists":[{"DriverStandings":[{"positionText":"1","Driver":{"driverId":"russell","familyName":"Russell"},"Constructors":[{"name":"Mercedes"}]}]}]}}}`
+	noRows     = `{"MRData":{"RaceTable":{"season":"2026","Races":[]},"StandingsTable":{"season":"2026","StandingsLists":[]}}}`
+)
+
+func schedule(races int) string {
+	list := make([]string, races)
+	for i := range list {
+		list[i] = fmt.Sprintf(`{"round":"%d","raceName":"Race number %d.","date":"2026-03-08","time":"04:00:00Z"}`, i+1, i+1)
+	}
+	return raceTable(list...)
+}
+
+func newAPI(t *testing.T) *fakeAPI {
+	api := &fakeAPI{bodies: map[string]string{
+		"/last/results/":            raceTable(raceResult),
+		"/1/results/":               raceTable(raceResult),
+		"/drivers/russell/results/": raceTable(raceResult),
+		"/driverstandings/":         standings,
+		"/constructorstandings/":    noRows,
+	}, schedule: schedule(2)}
+
+	previous := http.DefaultClient.Transport
+	http.DefaultClient.Transport = api
+	t.Cleanup(func() { http.DefaultClient.Transport = previous })
+	return api
+}
+
+// start opens page without running its first load, which it returns.
+func start(page Page) (*model, tea.Cmd) {
+	styles := ui.NewStyles()
+	m := newModel(styles, page)
+	return m, m.Init()
+}
+
+// settle runs cmd and everything that follows from it.
+func settle(m *model, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			settle(m, c)
+		}
+		return
+	}
+	_, next := m.Update(msg)
+	settle(m, next)
+}
+
+func press(m *model, k rune) tea.Cmd {
+	msg := tea.KeyPressMsg{Code: k}
+	if k >= ' ' && k < 0x7f {
+		msg.Text = string(k)
+	}
+	_, cmd := m.Update(msg)
+	return cmd
+}
+
+func view(m *model) string { return m.View().Content }
+
+func expectPage(t *testing.T, m *model, want Page) {
+	t.Helper()
+	if m.currentPage != want {
+		t.Fatalf("on page %d, want %d\n%s", m.currentPage, want, view(m))
+	}
+}
+
+func expectView(t *testing.T, m *model, want string) {
+	t.Helper()
+	if !strings.Contains(view(m), want) {
+		t.Fatalf("view does not contain %q\n%s", want, view(m))
+	}
+}
+
+func TestFailedDrillInShowsError(t *testing.T) {
+	for _, k := range []rune{tea.KeyEnter, 'q'} {
+		api := newAPI(t)
+		api.bodies["/1/qualifying/"] = raceTable(`{"raceName":"Australian Grand Prix","QualifyingResults":[]}`)
+		m, cmd := start(PageSeason)
+		settle(m, cmd)
+
+		api.down = true
+		settle(m, press(m, k))
+		expectView(t, m, "offline")
+	}
+}
+
+func TestRaceNotRunYetStaysOnSchedule(t *testing.T) {
+	api := newAPI(t)
+	api.bodies["/2/results/"] = noRows
+	m, cmd := start(PageSeason)
+	settle(m, cmd)
+	settle(m, press(m, 'j'))
+	settle(m, press(m, tea.KeyEnter))
+	expectPage(t, m, PageSeason)
+}

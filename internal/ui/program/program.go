@@ -35,12 +35,16 @@ type model struct {
 }
 
 func New(styles ui.Styles, initialPage Page) *tea.Program {
-	return tea.NewProgram(&model{
+	return tea.NewProgram(newModel(styles, initialPage))
+}
+
+func newModel(styles ui.Styles, initialPage Page) *model {
+	return &model{
 		currentPage: initialPage,
 		help:        help.New(),
 		keys:        keys,
 		styles:      styles,
-	})
+	}
 }
 
 func (m *model) Init() tea.Cmd {
