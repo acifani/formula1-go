@@ -93,10 +93,14 @@ func generateRows(standings *api.DriverStandingsTable) []table.Row {
 
 	rows := make([]table.Row, len(standings.StandingsLists[0].DriverStandings))
 	for i, standing := range standings.StandingsLists[0].DriverStandings {
+		team := ""
+		if n := len(standing.Constructors); n > 0 {
+			team = standing.Constructors[n-1].Name
+		}
 		rows[i] = table.Row{
 			standing.PositionText,
 			standing.Driver.PermanentNumber + " " + standing.Driver.GivenName + " " + standing.Driver.FamilyName,
-			standing.Constructors[len(standing.Constructors)-1].Name,
+			team,
 			standing.Points,
 			standing.Wins,
 		}

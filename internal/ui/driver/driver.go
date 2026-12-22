@@ -39,7 +39,7 @@ func New(styles ui.Styles) page.Model {
 func (m model) GetPageTitle() string {
 	if m.data != nil {
 		races := len(m.data.Races)
-		if races > 0 {
+		if races > 0 && len(m.data.Races[races-1].Results) > 0 {
 			driver := m.data.Races[races-1].Results[0].Driver
 			team := m.data.Races[races-1].Results[0].Constructor
 			return driver.PermanentNumber + " " + driver.GivenName + " " + driver.FamilyName + " - " + team.Name
@@ -93,15 +93,18 @@ func LoadResults(year, driverID string) tea.Cmd {
 }
 
 func generateRows(data *api.RaceTable) []table.Row {
-	rows := make([]table.Row, len(data.Races))
-	for i, race := range data.Races {
-		rows[i] = table.Row{
+	rows := make([]table.Row, 0, len(data.Races))
+	for _, race := range data.Races {
+		if len(race.Results) == 0 {
+			continue
+		}
+		rows = append(rows, table.Row{
 			race.Round,
 			race.RaceName,
 			race.Results[0].PositionText,
 			race.Results[0].Points,
 			race.Results[0].Status,
-		}
+		})
 	}
 	return rows
 }

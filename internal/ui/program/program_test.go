@@ -172,3 +172,15 @@ func TestRaceNotRunYetStaysOnSchedule(t *testing.T) {
 	settle(m, press(m, tea.KeyEnter))
 	expectPage(t, m, PageSeason)
 }
+
+func TestMissingTeamAndResult(t *testing.T) {
+	api := newAPI(t)
+	api.bodies["/driverstandings/"] = strings.Replace(standings, `{"name":"Mercedes"}`, "", 1)
+	api.bodies["/drivers/russell/results/"] = raceTable(raceResult, `{"round":"2","raceName":"Chinese Grand Prix"}`)
+	m, cmd := start(PageWDC)
+	settle(m, cmd)
+	expectView(t, m, "Russell")
+	settle(m, press(m, tea.KeyEnter))
+	expectPage(t, m, PageDriver)
+	expectView(t, m, "Australian Grand Prix")
+}
