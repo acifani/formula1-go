@@ -40,10 +40,14 @@ func New(styles ui.Styles) page.Model {
 }
 
 func (m model) GetPageTitle() string {
-	if m.data != nil && len(m.data.Races) > 0 {
+	if m.hasRace() {
 		return m.data.Races[0].RaceName + " results"
 	}
 	return "Race results"
+}
+
+func (m model) hasRace() bool {
+	return m.data != nil && len(m.data.Races) > 0
 }
 
 func (m model) Init() tea.Cmd {
@@ -63,10 +67,11 @@ func (m model) Update(msg tea.Msg) (page.Model, tea.Cmd) {
 				return m, quali.LoadResults(m.data.Season, m.data.Round)
 			}
 		case "enter":
-			if m.data != nil {
-				idx := m.table.Cursor()
-				driverID := m.data.Races[0].Results[idx].Driver.DriverID
-				return m, driver.LoadResults(m.data.Season, driverID)
+			if m.hasRace() {
+				raceResults := m.data.Races[0].Results
+				if idx := m.table.Cursor(); idx >= 0 && idx < len(raceResults) {
+					return m, driver.LoadResults(m.data.Season, raceResults[idx].Driver.DriverID)
+				}
 			}
 		}
 	case LoadDone:

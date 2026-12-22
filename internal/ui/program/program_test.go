@@ -142,7 +142,7 @@ func TestFailedDrillInShowsError(t *testing.T) {
 }
 
 func TestKeysWithoutRowsDoNothing(t *testing.T) {
-	for _, page := range []Page{PageSeason} {
+	for _, page := range []Page{PageResults, PageWDC, PageSeason} {
 		api := newAPI(t)
 		for suffix := range api.bodies {
 			api.bodies[suffix] = noRows

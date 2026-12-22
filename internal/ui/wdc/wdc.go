@@ -49,10 +49,11 @@ func (m model) Update(msg tea.Msg) (page.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "enter":
-			if m.data != nil {
-				idx := m.table.Cursor()
-				driverID := m.data.StandingsLists[0].DriverStandings[idx].Driver.DriverID
-				return m, driver.LoadResults(m.data.Season, driverID)
+			if m.data != nil && len(m.data.StandingsLists) > 0 {
+				standings := m.data.StandingsLists[0].DriverStandings
+				if idx := m.table.Cursor(); idx >= 0 && idx < len(standings) {
+					return m, driver.LoadResults(m.data.Season, standings[idx].Driver.DriverID)
+				}
 			}
 		}
 	case fetchDone:
