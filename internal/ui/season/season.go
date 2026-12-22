@@ -56,9 +56,15 @@ func (m model) Update(msg tea.Msg) (page.Model, tea.Cmd) {
 		switch msg.String() {
 		case "enter":
 			row := m.table.SelectedRow()
+			if len(row) == 0 {
+				return m, nil
+			}
 			return m, results.LoadResults(m.year, row[0])
 		case "q":
 			row := m.table.SelectedRow()
+			if len(row) == 0 {
+				return m, nil
+			}
 			return m, quali.LoadResults(m.year, row[0])
 		}
 

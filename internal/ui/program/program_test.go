@@ -141,6 +141,28 @@ func TestFailedDrillInShowsError(t *testing.T) {
 	}
 }
 
+func TestKeysWithoutRowsDoNothing(t *testing.T) {
+	for _, page := range []Page{PageSeason} {
+		api := newAPI(t)
+		for suffix := range api.bodies {
+			api.bodies[suffix] = noRows
+		}
+		api.schedule = noRows
+		m, cmd := start(page)
+		settle(m, press(m, tea.KeyEnter))
+		if page == PageSeason {
+			settle(m, press(m, 'q'))
+		}
+		settle(m, cmd)
+		settle(m, press(m, tea.KeyUp))
+		settle(m, press(m, tea.KeyEnter))
+		if page == PageSeason {
+			settle(m, press(m, 'q'))
+		}
+		expectPage(t, m, page)
+	}
+}
+
 func TestRaceNotRunYetStaysOnSchedule(t *testing.T) {
 	api := newAPI(t)
 	api.bodies["/2/results/"] = noRows
