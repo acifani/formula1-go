@@ -116,13 +116,17 @@ func generateRows(schedule *api.ScheduleTable) []table.Row {
 }
 
 // formatDate returns an empty string for a session the weekend does not have,
-// such as FP2 and FP3 on sprint weekends.
+// such as FP2 and FP3 on sprint weekends, and the date alone when the time is
+// not known.
 func formatDate(datePart, timePart string) string {
 	if datePart == "" {
 		return ""
 	}
 
 	d, _ := time.Parse("2006-01-02", datePart)
+	if timePart == "" {
+		return d.Format("_2 Jan 06")
+	}
 	t, _ := time.Parse("15:04:05Z", timePart)
 
 	return d.Format("_2 Jan 06") + " " + t.Format("15:04")
