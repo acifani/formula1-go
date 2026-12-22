@@ -1,0 +1,189 @@
+/// Client for the Jolpica (Ergast-compatible) Formula 1 API.
+namespace f1go.api
+
+pub const BASE_URL: str = "https://api.jolpi.ca/ergast/f1"
+
+// Field names below match the JSON keys, which the decoder reads by name. Every field has a
+// default because the API leaves out what it does not know, such as Q3 for a driver who was
+// knocked out in Q1.
+
+@derive(std.Json, Eq)
+pub struct Driver {
+    pub driverId: str = ""
+    pub permanentNumber: str = ""
+    pub givenName: str = ""
+    pub familyName: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Constructor {
+    pub name: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct FinishTime {
+    pub time: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct RaceResult {
+    pub number: str = ""
+    pub positionText: str = ""
+    pub points: str = ""
+    pub status: str = ""
+    pub Driver: Driver = Driver {}
+    pub Constructor: Constructor = Constructor {}
+    pub Time: FinishTime = FinishTime {}
+}
+
+@derive(std.Json, Eq)
+pub struct QualifyingResult {
+    pub number: str = ""
+    pub position: str = ""
+    pub Driver: Driver = Driver {}
+    pub Constructor: Constructor = Constructor {}
+    pub Q1: str = ""
+    pub Q2: str = ""
+    pub Q3: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Location {
+    pub locality: str = ""
+    pub country: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Circuit {
+    pub Location: Location = Location {}
+}
+
+/// Date and UTC time of one session. Both are empty when the weekend does not have it.
+@derive(std.Json, Eq)
+pub struct Session {
+    pub date: str = ""
+    pub time: str = ""
+}
+
+/// A race weekend. Which of the result lists is filled depends on the request.
+@derive(std.Json, Eq)
+pub struct Race {
+    pub round: str = ""
+    pub raceName: str = ""
+    pub Circuit: Circuit = Circuit {}
+    pub date: str = ""
+    pub time: str = ""
+    pub FirstPractice: Session = Session {}
+    pub SecondPractice: Session = Session {}
+    pub ThirdPractice: Session = Session {}
+    pub Qualifying: Session = Session {}
+    pub Results: Vec<RaceResult> = []
+    pub QualifyingResults: Vec<QualifyingResult> = []
+}
+
+@derive(std.Json, Eq)
+pub struct RaceTable {
+    pub season: str = ""
+    pub round: str = ""
+    pub Races: Vec<Race> = []
+}
+
+@derive(std.Json, Eq)
+pub struct DriverStanding {
+    pub positionText: str = ""
+    pub points: str = ""
+    pub wins: str = ""
+    pub Driver: Driver = Driver {}
+    pub Constructors: Vec<Constructor> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ConstructorStanding {
+    pub positionText: str = ""
+    pub points: str = ""
+    pub wins: str = ""
+    pub Constructor: Constructor = Constructor {}
+}
+
+@derive(std.Json, Eq)
+pub struct StandingsList {
+    pub DriverStandings: Vec<DriverStanding> = []
+    pub ConstructorStandings: Vec<ConstructorStanding> = []
+}
+
+@derive(std.Json, Eq)
+pub struct StandingsTable {
+    pub season: str = ""
+    pub StandingsLists: Vec<StandingsList> = []
+}
+
+/// The payload of every response. Only the table that was asked for is filled.
+@derive(std.Json, Eq)
+pub struct Data {
+    pub RaceTable: RaceTable = RaceTable {}
+    pub StandingsTable: StandingsTable = StandingsTable {}
+}
+
+@derive(std.Json)
+priv struct Envelope {
+    MRData: Data
+}
+
+@derive(Eq)
+pub enum Request {
+    LatestResults
+    RaceResults { season: str, round: str }
+    Qualifying { season: str, round: str }
+    DriverResults { season: str, driver_id: str }
+    Schedule
+    DriverStandings
+    ConstructorStandings
+}
+
+/// Why a request failed, worded for the user.
+pub struct Error {
+    pub message: str
+}
+
+/// The season to show on `today`. A season starts in March, so until then it is last year's.
+pub fn season_on(today: std.time.Date) -> i64 {
+    let year = today.year.to_i64()
+    if today.month < 3 { year - 1 } else { year }
+}
+
+priv fn current_season() -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let today = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
+    season_on(today.date)
+}
+
+/// The full URL for `request`. The API redirects paths without a trailing slash.
+pub fn url(request: Request, current: i64) -> str {
+    let path = match request {
+        .LatestResults => "$current/last/results"
+        .RaceResults { season, round } => "$season/$round/results"
+        .Qualifying { season, round } => "$season/$round/qualifying"
+        .DriverResults { season, driver_id } => "$season/drivers/$driver_id/results"
+        .Schedule => "$current"
+        .DriverStandings => "$current/driverstandings"
+        .ConstructorStandings => "$current/constructorstandings"
+    }
+    "$BASE_URL/$path/"
+}
+
+pub fn parse(body: str) -> Data fails { Error } {
+    let envelope = try { std.json.decode<Envelope>(body)? } catch {
+        std.json.Bad { .. } => fail Error { message: "Error while reading API response" }
+    }
+    envelope.MRData
+}
+
+pub fn fetch(request: Request) -> Data needs { http.Client, std.sys.Clock } fails { Error } {
+    let get = http.ClientRequest.get(url(request, current_season()))
+    let body = try {
+        http.Client.execute(get)?.filter_status_ok()?.text()?
+    } catch {
+        e => fail Error { message: "Error while contacting APIs: ${e.describe()}" }
+    }
+    parse(body)?
+}

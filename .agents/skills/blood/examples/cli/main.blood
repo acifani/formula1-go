@@ -1,0 +1,43 @@
+namespace app
+
+/// `greet [-n N] NAME...`: greet each name `n` times (default once).
+@derive(cli.Command)
+pub struct Greet {
+    @cli.Command(short: "n", help: "How many times to greet", default: "1")
+    count: u64,
+    @cli.Command(positional: true, help: "Who to greet")
+    names: Vec<str>,
+}
+
+/// Greets every name in `g`.
+pub fn greet(g: app.Greet) needs { std.os.Libc } fails { std.os.Errno } {
+    for name in g.names {
+        for i in 0..g.count {
+            std.os.print("hello, $name\n")?
+        }
+    }
+}
+
+/// The program entry: parse argv, greet, or report the usage.
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Stdio } {
+    try {
+        let g = cli.parse<app.Greet>(std.os.args())?
+        app.greet(g)?
+        0
+    } catch {
+        std.os.Errno { code: _ } => 1,
+        u => cli.report(u),
+    }
+}
+
+test "parses count and names" {
+    let parsed = try {
+        cli.parse<app.Greet>(["-n", "2", "ana", "bob"])?
+    } catch {
+        cli.Usage { .. } => app.Greet { count: 0, names: [] }
+    }
+    assert parsed.count == 2
+    assert parsed.names.len() == 2
+    assert parsed.names[0] == "ana"
+    assert parsed.names[1] == "bob"
+}

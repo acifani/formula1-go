@@ -1,0 +1,282 @@
+#!/bin/sh
+# Regenerates references/errors.md from the compiler's one diagnostic table, compiler/ir/codes.blood.
+# Run it from anywhere:
+#
+#   sh skills/blood/gen-errors > skills/blood/references/errors.md
+#
+# The enum's declaration order is the page's order and each code's stable spelling is the one
+# blood.Name derives for it (the same spelling error.code carries). The meaning and fix for each
+# code live in the table below; a code with no row, or a row for a code the enum no longer
+# declares, is reported on stderr and exits 1 so the page cannot drift from the compiler silently.
+set -eu
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+codes="$repo/compiler/ir/codes.blood"
+[ -f "$codes" ] || { echo "gen-errors: no $codes" >&2; exit 2; }
+
+awk -f - "$codes" <<'AWK'
+function snake(s,    i, c, prev, out) {
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        prev = substr(s, i - 1, 1)
+        if (c ~ /[A-Z]/ && i > 1 && prev !~ /[A-Z]/) out = out "_"
+        out = out tolower(c)
+    }
+    return out
+}
+
+function row(code) {
+    if (!(code in when)) {
+        failed = 1
+        printf "gen-errors: no row for %s\n", code > "/dev/stderr"
+        return "| `" code "` | — | — |"
+    }
+    seen[code] = 1
+    return "| `" code "` | " when[code] " | " fix[code] " |"
+}
+
+BEGIN {
+    when["store_error"] = "the store refused a read or write"
+    fix["store_error"] = "retry, and report it if it repeats"
+    when["internal_error"] = "a compiler invariant broke: a Blood bug, not your program"
+    fix["internal_error"] = "report it with the definition"
+    when["unsupported_def_kind"] = "a definition of the wrong kind here (a `test` used by code, a non-layer in `provide`)"
+    fix["unsupported_def_kind"] = "use a fn, const, type or layer"
+    when["unsupported_type"] = "a type this position or backend does not support"
+    fix["unsupported_type"] = "use a scalar, struct, enum, slice, buf or `str`"
+    when["unsupported_pattern"] = "a pattern this position does not take"
+    fix["unsupported_pattern"] = "write a variant, literal, binding or `_`"
+    when["invalid_intrinsic_signature"] = "an intrinsic declared with a signature other than its own, or used outside `std`"
+    fix["invalid_intrinsic_signature"] = "match the documented signature exactly"
+    when["type_mismatch"] = "two types in one place disagree"
+    fix["type_mismatch"] = "make both sides one type, and give a literal a typed slot"
+    when["invalid_operator"] = "an operator a type has no such operator for"
+    fix["invalid_operator"] = "use the method or conversion the message names"
+    when["unknown_field"] = "a field or enum variant the type does not declare"
+    fix["unknown_field"] = "spell a declared field or variant"
+    when["missing_struct_field"] = "a struct or variant literal leaves out a field with no default"
+    fix["missing_struct_field"] = "write the field, or give it a default"
+    when["extra_struct_field"] = "a literal writes a field the type does not declare"
+    fix["extra_struct_field"] = "delete the field"
+    when["invalid_index_type"] = "an index or slice bound that is signed or not an integer"
+    fix["invalid_index_type"] = "index with `u64` (or `u8`/`u16`/`u32`, which widen losslessly)"
+    when["invalid_place"] = "a write or `mut` call on something that is not a place"
+    fix["invalid_place"] = "assign to a local, a field or `v[i]`"
+    when["cannot_mutate_immutable_borrow"] = "a write through a read borrow"
+    fix["cannot_mutate_immutable_borrow"] = "take `mut` on the parameter, or copy the value first"
+    when["sealed_field_write"] = "a write to a sealed field from outside the type's home"
+    fix["sealed_field_write"] = "add a method in the type's namespace"
+    when["move_from_index"] = "moving a value out of an index place"
+    fix["move_from_index"] = "copy it, remove/swap it, or use std.mem.take/replace for owned values"
+    when["invalid_inout_argument"] = "a `mut` argument that is not a place"
+    fix["invalid_inout_argument"] = "pass a local, a field or `v[i]`"
+    when["aliased_call_arguments"] = "two arguments of one call reach the same `mut` root"
+    fix["aliased_call_arguments"] = "compute one into a local first"
+    when["aliased_loop_source"] = "a loop's source is also written in its body"
+    fix["aliased_loop_source"] = "iterate a copy, or index"
+    when["use_after_move"] = "a value used after it was moved"
+    fix["use_after_move"] = "move it once, or copy before the move"
+    when["region_escape_return"] = "a slice or view returned out of the `Arena` block that supplies it"
+    fix["region_escape_return"] = "return an owned value, or keep the scan inside the block"
+    when["region_escape_assign"] = "a slice assigned to a name outside its `Arena` block"
+    fix["region_escape_assign"] = "bind it inside the block"
+    when["region_escape_loop_control"] = "a slice carried out of a loop by `break` or `continue`, or a `break` / `continue` inside a closure or inline closure trying to leave an enclosing loop"
+    fix["region_escape_loop_control"] = "carry an owned value, or move the `break` / `continue` out of the closure"
+    when["worker_violation"] = "a thread worker takes or returns something that cannot cross a thread"
+    fix["worker_violation"] = "pass scalars or owned values"
+    when["totality_violation"] = "a function that may not return does"
+    fix["totality_violation"] = "make every path diverge or return"
+    when["contract_violation_static"] = "a trivially broken unsigned `requires` literal/widening bound, a disjoint unsigned `where` range, or a `mut`/`move` use inside a contract clause"
+    fix["contract_violation_static"] = "fix the law or the call"
+    when["loop_arity_mismatch"] = "`continue(..)` passes a different number of state values than the loop holds"
+    fix["loop_arity_mismatch"] = "pass every state value, in order"
+    when["loop_break_type_mismatch"] = "`break` values of different types in one loop"
+    fix["loop_break_type_mismatch"] = "make every `break` one type"
+    when["for_break_value_without_else"] = "a `for` yields a value on `break` but has no `else`"
+    fix["for_break_value_without_else"] = "add `else`, or bare `break`"
+    when["loop_fallthrough"] = "a `loop` branch that neither `continue`s nor `break`s"
+    fix["loop_fallthrough"] = "end every branch in one"
+    when["infinite_loop_without_type"] = "a loop that only continues has no exit to give it a type"
+    fix["infinite_loop_without_type"] = "add an exit (`loop { if done { break } .. }`), or `return` from inside it; no annotation types it"
+    when["non_exhaustive_match"] = "a `match` with no arm for a case"
+    fix["non_exhaustive_match"] = "cover it, or add `_`"
+    when["unreachable_match_arm"] = "an arm an earlier arm already covers"
+    fix["unreachable_match_arm"] = "delete it, or reorder"
+    when["invalid_const_expression"] = "a `const` initializer that is not a constant expression"
+    fix["invalid_const_expression"] = "use literals, consts and const-callable fns"
+    when["argument_arity_mismatch"] = "a call with the wrong number of arguments"
+    fix["argument_arity_mismatch"] = "match the signature"
+    when["convention_mismatch"] = "a parameter's read/`mut`/`move` convention and the argument's disagree"
+    fix["convention_mismatch"] = "write `mut x`/`move x` at the call, or drop it"
+    when["linear_copy"] = "copying a `linear` value"
+    fix["linear_copy"] = "move it, and sink it exactly once"
+    when["linear_not_consumed"] = "a `linear` value that is never consumed"
+    fix["linear_not_consumed"] = "pass it on, or close it"
+    when["service_wiring"] = "a `provide` whose capability the function cannot hold, or a call with no provider"
+    fix["service_wiring"] = "list it in `needs`, or provide it at a root (`main`, test)"
+    when["layer_service_mismatch"] = "a layer provided for a different service"
+    fix["layer_service_mismatch"] = "provide a layer of that service"
+    when["layer_captures_borrow"] = "a `provide` wiring captures a borrow"
+    fix["layer_captures_borrow"] = "give the layer an owned value"
+    when["missing_provider"] = "a layer wired in `provide { ... }` needs a service nothing in scope provides"
+    fix["missing_provider"] = "add a layer for that service to the same `provide { ... }`, or declare it in `needs` and provide it one level up"
+    when["ambiguous_provider"] = "two providers supply the same service"
+    fix["ambiguous_provider"] = "provide one"
+    when["provider_cycle"] = "providers that need each other"
+    fix["provider_cycle"] = "remove the cycle"
+    when["invalid_error_type"] = "a `fails` entry that is not an error type"
+    fix["invalid_error_type"] = "name a struct or enum"
+    when["unhandled_failure"] = "a failure a `try` or function does not handle or declare"
+    fix["unhandled_failure"] = "catch it, or add it to `fails`"
+    when["undeclared_failure"] = "a `fail` of a type the signature does not name"
+    fix["undeclared_failure"] = "add it to `fails`"
+    when["unreachable_catch_arm"] = "a catch arm for a failure the body cannot raise"
+    fix["unreachable_catch_arm"] = "delete it, or fix the body"
+    when["untyped_literal"] = "a bare literal with no type from its slot, suffix or use"
+    fix["untyped_literal"] = "annotate the binding, or write `1u64`"
+    when["literal_out_of_range"] = "a literal outside its type's range"
+    fix["literal_out_of_range"] = "widen the type, or fix the value"
+    when["trait_impl"] = "a trait used where no impl exists"
+    fix["trait_impl"] = "add `@derive` or an `impl`"
+    when["derive_attr"] = "a `@derive` the deriver refuses for this type"
+    fix["derive_attr"] = "read the message; remove only `Clone` or `std.Clone` (keep valid `Copy`; explicit `impl std.Clone` is refused), and follow the diagnostic for other cases"
+    when["type_argument"] = "a generic call whose type arguments are missing or ambiguous"
+    fix["type_argument"] = "write them at the call, or give the value a typed slot"
+    when["dot_call"] = "a `.method()` no companion or trait provides"
+    fix["dot_call"] = "find the method's owner with `blood map --sig`"
+    when["second_class_closure"] = "a closure kept in a local or a field"
+    fix["second_class_closure"] = "pass the literal directly as a call argument"
+    when["extern_signature"] = "an `extern` declaration whose signature the ABI refuses"
+    fix["extern_signature"] = "match the C shape"
+    when["refutable_let"] = "a `let` pattern that can miss, with no `else`"
+    fix["refutable_let"] = "add `else`, or use `match`"
+    when["let_else_falls_through"] = "a `let ... else` block that does not diverge"
+    fix["let_else_falls_through"] = "end it in `fail`, `break` or `continue`"
+    when["unbound_name"] = "a name nothing declares, or a private name outside its home"
+    fix["unbound_name"] = "fix the spelling or the full path"
+    when["unclosed_delimiter"] = "a `(`, `[` or `{` with no partner"
+    fix["unclosed_delimiter"] = "close it"
+    when["old_syntax"] = "a form Blood replaced (e.g. an `as` cast)"
+    fix["old_syntax"] = "write the form the message names"
+    when["unterminated_string"] = "a string literal with no closing quote"
+    fix["unterminated_string"] = "close it"
+    when["duplicate_definition"] = "one name declared twice in a scope"
+    fix["duplicate_definition"] = "rename or delete one"
+    when["not_built_yet"] = "a construct that parses but is not implemented"
+    fix["not_built_yet"] = "use the shape the message names"
+    when["live_view"] = "a write or move conflicts with a live loan"
+    fix["live_view"] = "bind `.clone()`, take `mut`, or restructure"
+    when["call_aliases"] = "a call's arguments alias one another"
+    fix["call_aliases"] = "compute into a local first"
+    when["view_escapes"] = "a view stored, returned or passed where it outlives its lender"
+    fix["view_escapes"] = "copy it, or return `-> view T`"
+    when["copy_of_handle"] = "a copy of a value that holds a reference and is not copyable"
+    fix["copy_of_handle"] = "move it, or `.clone()` the owning value"
+    when["mut_place_empty"] = "a `mut` place is empty when needed or on exit"
+    fix["mut_place_empty"] = "refill it before use and on every exit"
+    when["ownership_uncertified"] = "a definition whose ownership could not be proven"
+    fix["ownership_uncertified"] = "state the copy or move the message names"
+    when["syntax_error"] = "the parser could not read the tokens"
+    fix["syntax_error"] = "fix the form at the caret"
+    when["not_copyable"] = "a copy of a value that does not copy: `.clone()`/`.to_owned()` of a type parameter with no `std.Clone` bound, or `[x; n]` of a type that is not `std.Copy`"
+    fix["not_copyable"] = "add a `std.Clone` bound, `.clone()` an owning value, or `@derive(Copy)` the type"
+    when["reserved_copy"] = "a user method named `copy`"
+    fix["reserved_copy"] = "rename it: `copy` and `clone` are the language's"
+    when["moved_read_param"] = "moving out of a read parameter"
+    fix["moved_read_param"] = "write `move` on the parameter, or copy it"
+    when["invalid_repr"] = "a `@repr` the type cannot take"
+    fix["invalid_repr"] = "match the shape `@repr` requires"
+    when["jump_out_of_defer"] = "a jump out of a `defer` action, including early return via `Option` or `Result` `?`"
+    fix["jump_out_of_defer"] = "let the body fall through"
+    when["effect_kind_mismatch"] = "a `needs` entry that names something that is not a service"
+    fix["effect_kind_mismatch"] = "name a service or a service bundle (never a layer, value or plain fn)"
+    when["loop_move_capture"] = "a closure in a loop captures a value the loop moves"
+    fix["loop_move_capture"] = "copy it, or restructure the capture"
+    when["block_expand"] = "a `provide`, `defer` or `scope` block whose expansion was refused"
+    fix["block_expand"] = "read the inner fault"
+    when["missing_runtime"] = "the program calls into the runtime and the link found none of it"
+    fix["missing_runtime"] = "write the definition as a fn, or move it to a .blood file the build loads"
+    when["emit"] = "the build could not emit or link the program (a body gap, a duplicate unit, a failed cc)"
+    fix["emit"] = "read the item and message: fill the named gap, rename the duplicate, or fix the C it names"
+    when["manifest_refused"] = "a `package.blood` in the checkout could not be read or is malformed"
+    fix["manifest_refused"] = "fix the manifest the item names"
+    when["typed_hole"] = "a typed hole (`?N: Type` or `$name`) was reached: the message carries its expected type and in-scope locals"
+    fix["typed_hole"] = "write the value the hole stands for, or run `blood check FILE`"
+    when["invalid_copy"] = "a `@derive(Copy)` type declares a field that can never copy (e.g. `str`, `buf<T>` or `Vec<T>`)"
+    fix["invalid_copy"] = "drop `Copy` from the derive, or change the field"
+    when["orphan_impl"] = "an `impl` defines neither the trait nor an uncovered local head type in this package"
+    fix["orphan_impl"] = "move the `impl` into the trait's or type's package, or wrap the foreign type in a local struct"
+    when["overlapping_impl"] = "two `impl` blocks of the same trait have unifiable `Self` types"
+    fix["overlapping_impl"] = "remove or narrow one `impl` so their `Self` types are disjoint"
+    when["invalid_pattern_guard"] = "a `match` guard assigns, mutates, moves, defers, fails or calls a function with `needs`"
+    fix["invalid_pattern_guard"] = "keep the guard pure and read-only; move the effect into the arm body"
+    when["test_engine_unavailable"] = "the selected engine cannot run this test"
+    fix["test_engine_unavailable"] = "drop `--engine` to let the runner choose, or use `--engine vm` for tape and fiber tests"
+    when["blanket_impl"] = "a blanket `impl<T> Trait for T` (bounded or not) is declared; it would overlap every other impl of the trait"
+    fix["blanket_impl"] = "write a helper `fn Trait.helper<T: Bound>(x: T)` or a default trait method; `impl<T> Trait for Vec<T>` keeps a head and is fine"
+    when["privacy_violation"] = "code outside a type's package, namespace or realm constructs, matches or calls a `priv` or `linear` sealed member"
+    fix["privacy_violation"] = "use a `pub` constructor or helper in the type's own home namespace"
+    when["sealed_field_read"] = "a read of a sealed field from outside the type's realm"
+    fix["sealed_field_read"] = "read it through a `pub` method in the type's namespace"
+    when["dbg_in_external"] = "an external dependency calls `dbg` or `std.dbg`"
+    fix["dbg_in_external"] = "remove the debug call, or accept `needs { std.Log }` and log through `std.Log`"
+}
+
+BEGIN {
+    print "<!-- Generated by skills/blood/gen-errors from compiler/ir/codes.blood; edit a row there, then"
+    print "     run sh skills/blood/gen-errors > skills/blood/references/errors.md. -->"
+    print "# Checker diagnostics"
+    print ""
+    print "For checker and source-load reports, `blood --json check` emits a compiler diagnostic report with `ok: bool`"
+    print "and `diagnostics: Vec<str>` containing sorted compact rendered diagnostic strings (no separate"
+    print "`code`, `span`, or `fix` fields). Query-engine host refusals (such as workspace discovery or"
+    print "manifest failures) return a host refusal object with `route: \"query-v2\"`, `ok: false`,"
+    print "`error: \"workspace_refused\"`, and `message` (exit 1, no `diagnostics`). Earlier refusals exit 2"
+    print "with smaller shapes: outside a project under default store selection (`--db` absent, `$BLOOD_DB`"
+    print "unset or empty, and no existing `.blood/` store), `blood --json check` (and other store-opening"
+    print "verbs except `load` and standalone `--profdata` profiles) emits"
+    print "`{\"ok\":false,\"error\":\"no_project\",\"message\":\"...\"}` (no `route`); past that check, `blood --json build`"
+    print "without `ENTRY` reads the nearest enclosing `package.blood` first and returns only"
+    print "`{\"ok\":false,\"error\":\"...\"}` on failures such as a missing, unreadable, or malformed manifest or"
+    print "missing `entry:`. The table follows `compiler/ir/codes.blood` in declaration order."
+    print "`blood.Name` derives the spelling of each code (for example, `Code.TypeMismatch` is"
+    print "`type_mismatch`) unless the variant overrides it."
+    print ""
+    print "The parser can report a specific code such as `unclosed_delimiter` or fall back to"
+    print "`syntax_error`. For runtime traps and CLI refusals, see [traps.md](traps.md)."
+    print ""
+    print "| Code | Raised when | Fix |"
+    print "|---|---|---|"
+}
+
+/^(pub )?enum Code \{/ { inside = 1; next }
+inside && /^\}/ { inside = 0; next }
+inside {
+    line = $0
+    sub(/^[ \t]+/, "", line)
+    sub(/[ \t]+$/, "", line)
+    if (line == "" || line ~ /^\/\//) next
+    text = ""
+    if (match(line, /@blood\.Name\(text: "[a-z_]+"\)/)) {
+        text = substr(line, RSTART, RLENGTH)
+        sub(/^@blood\.Name\(text: "/, "", text)
+        sub(/"\)$/, "", text)
+        name = line
+        sub(/^.*\)[ \t]+/, "", name)
+    } else {
+        name = line
+        sub(/[ \t].*$/, "", name)
+    }
+    code = (text != "") ? text : snake(name)
+    print row(code)
+}
+
+END {
+    for (c in when) if (!(c in seen)) {
+        failed = 1
+        printf "gen-errors: row for %s, which the enum no longer declares\n", c > "/dev/stderr"
+    }
+    if (failed) exit 1
+}
+AWK

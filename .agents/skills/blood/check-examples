@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Proves what this skill teaches, with the compiler in $BLOOD against a scratch snapshot and
+# store.
+#
+#   skills/blood/check-examples            the sweep: every example, through the store's own verbs
+#   skills/blood/check-examples --idioms   skills/blood/examples/idioms.blood alone
+#
+# The compiler comes from the environment:
+#
+#   BLOOD=~/blood-sNN skills/blood/check-examples
+#
+# BLOOD defaults to `blood` on PATH. The sweep copies std, pkg/abi and the examples into a fresh
+# temporary snapshot with a fresh temporary `--db` store, then checks and tests every example with
+# the ordinary unfrozen verbs. The first verdict auto-syncs the snapshot once and later verdicts
+# reuse that head, so no lane's store or checkout is touched. The snapshot package declares its abi
+# dependency and FFI explicitly, as the examples use @derive(abi.C, abi.Metal) and std.os.Libc.
+# Telemetry is disabled with BLOOD_CALLS=off; K2 is the sole driver (unset any legacy BLOOD_QUERY_V2).
+#
+# Sixteen examples must check and pass their tests: hello, ints, idioms, top3, io, cli/main,
+# byte_keys, par_bytes_tests, tour, bytes, filter, smoke, defer, concurrency, memfs, and
+# kqueue_server. Any other .blood file under examples is swept too, and a refusal fails the run,
+# so this record cannot drift from the compiler.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+repo="$(cd "$here/../.." && pwd -P)"
+prefix="${here#"$repo"/}"
+blood="${BLOOD:-blood}"
+
+mode=sweep
+for arg in "$@"; do
+  case "$arg" in
+    --idioms) mode=idioms ;;
+    *) echo "usage: check-examples [--idioms]" >&2; exit 2 ;;
+  esac
+done
+
+say() { echo "check-examples: $*"; }
+die() { echo "FAIL: $*" >&2; exit 1; }
+
+# Resolve a relative BLOOD against the caller's directory before any cd changes it.
+if [[ "$blood" == */* && "$blood" != /* ]]; then
+  blood_dir="$(cd "$(dirname "$blood")" && pwd -P)" \
+    || die "cannot resolve BLOOD path: $blood"
+  blood="$blood_dir/$(basename "$blood")"
+fi
+export BLOOD_CALLS=off
+
+expected=(
+  hello.blood
+  ints.blood
+  idioms.blood
+  top3.blood
+  io.blood
+  cli/main.blood
+  byte_keys.blood
+  par_bytes_tests.blood
+  tour.blood
+  bytes.blood
+  filter.blood
+  smoke.blood
+  kqueue_server.blood
+  defer.blood
+  concurrency.blood
+  memfs.blood
+)
+if [[ "$mode" == idioms ]]; then
+  expected=(idioms.blood)
+fi
+
+examples_src="$repo/$prefix/examples"
+[[ -d "$repo/std" ]] || die "missing std tree: $repo/std"
+[[ -d "$repo/pkg/abi" ]] || die "missing abi package: $repo/pkg/abi"
+[[ -d "$examples_src" ]] || die "missing examples: $examples_src"
+
+# Canonicalize TMPDIR to an absolute directory so the scratch --db is always absolute, even when
+# the caller supplies a relative TMPDIR or a path with spaces.
+tmp_base="${TMPDIR:-/tmp}"
+if [[ "$tmp_base" != /* ]]; then tmp_base="$(pwd -P)/$tmp_base"; fi
+export TMPDIR="$tmp_base"
+scratch="$(mktemp -d "$tmp_base/blood-check-examples.XXXXXX")" \
+  || die "could not create scratch directory under $tmp_base"
+scratch="$(cd "$scratch" && pwd -P)" \
+  || die "could not resolve scratch directory"
+cleanup() {
+  if [[ -n "${scratch:-}" ]]; then rm -rf -- "$scratch"; fi
+}
+trap cleanup EXIT
+scratch_db="$scratch/db"
+snapshot="$scratch/snapshot"
+mkdir -p "$snapshot/std" "$snapshot/pkg/abi" "$snapshot/examples/src"
+cp -R "$repo/std/." "$snapshot/std/" || die "could not copy std into scratch snapshot"
+cp -R "$repo/pkg/abi/." "$snapshot/pkg/abi/" || die "could not copy pkg/abi into scratch snapshot"
+cp -R "$examples_src/." "$snapshot/examples/src/" \
+  || die "could not copy examples into scratch snapshot"
+printf 'Workspace { members: ["std", "pkg/abi", "examples"] }\n' > "$snapshot/workspace.blood"
+printf 'Package { name: "skill_examples", deps: [Dep { name: "abi" }], ffi: Ffi {} }\n' \
+  > "$snapshot/examples/package.blood"
+
+cd "$snapshot"
+b() { "$blood" --db "$scratch_db" "$@"; }
+
+for rel in "${expected[@]}"; do
+  [[ -f "$snapshot/examples/src/$rel" ]] || die "missing example: $prefix/examples/$rel"
+done
+if [[ "$mode" == idioms ]]; then
+  examples=(idioms.blood)
+else
+  examples=()
+  while IFS= read -r path; do
+    examples+=("${path#"$snapshot/examples/src/"}")
+  done < <(find "$snapshot/examples/src" -type f -name '*.blood' -print | LC_ALL=C sort)
+fi
+[[ "${#examples[@]}" -gt 0 ]] || die "no example files found under $examples_src"
+
+total_passed=0
+for rel in "${examples[@]}"; do
+  target="examples/src/$rel"
+  out="$(b check "$target" 2>&1)" || die "examples/$rel failed its check:
+$out"
+  out="$(b test "$target" 2>&1)" \
+    || die "examples/$rel failed its tests:
+$out"
+  if [[ "$out" =~ passed=([0-9]+)[[:space:]]+failed=([0-9]+) ]]; then
+    passed="${BASH_REMATCH[1]}"
+    failed="${BASH_REMATCH[2]}"
+  else
+    die "examples/$rel produced no test count:
+$out"
+  fi
+  [[ "$passed" -gt 0 ]] || die "examples/$rel executed no tests:
+$out"
+  [[ "$failed" == 0 ]] || die "examples/$rel failed $failed tests:
+$out"
+  total_passed=$((total_passed + passed))
+  say "ok: examples/$rel checks and passes (passed=$passed failed=$failed)"
+done
+
+say "sweep done: ${#examples[@]} examples pass, $total_passed tests passed (scratch store)"

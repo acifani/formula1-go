@@ -1,4 +1,4 @@
 .vscode
 .idea
-f1go
-!/cmd/f1go
+.blood/
+/f1go

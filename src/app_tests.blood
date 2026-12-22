@@ -1,0 +1,150 @@
+namespace f1go
+
+priv fn race(round: str, name: str) -> api.Race {
+    api.Race {
+        round: round.clone(), raceName: name.clone(), date: "2026-03-08", time: "04:00:00Z",
+        Circuit: api.Circuit { Location: api.Location { locality: "Melbourne", country: "Australia" } },
+        FirstPractice: api.Session { date: "2026-03-06", time: "01:30:00Z" },
+        ThirdPractice: api.Session { date: "2026-03-07", time: "02:45:00Z" },
+        Results: [
+            api.RaceResult { number: "63", positionText: "1", points: "25", status: "Finished", Driver: api.Driver { driverId: "russell", permanentNumber: "63", givenName: "George", familyName: "Russell" }, Constructor: api.Constructor { name: "Mercedes" } },
+            api.RaceResult { number: "16", positionText: "2", points: "18", status: "Finished", Driver: api.Driver { driverId: "leclerc", permanentNumber: "16", givenName: "Charles", familyName: "Leclerc" }, Constructor: api.Constructor { name: "Ferrari" } },
+        ],
+    }
+}
+
+priv fn races(move list: Vec<api.Race>) -> api.Data {
+    api.Data { RaceTable: api.RaceTable { season: "2026", round: "1", Races: move list } }
+}
+
+/// The job `effect` asks for. Fails the test when it asks for none.
+priv fn expect_job(move effect: Effect) -> Job {
+    if move effect is .Load { job } { return job }
+    assert false
+    Job { id: 0, page: .Results, request: .Schedule }
+}
+
+/// A state showing `page` with `data` loaded.
+priv fn showing(page: Page, data: api.Data) -> State {
+    let s = State.new(page)
+    let job = s.open(page)
+    let _ = s.receive(Reply { id: job.id, page, data: data.clone() })
+    s
+}
+
+test "session_time formats dates and leaves missing sessions blank" {
+    assert session_time("2026-03-08", "04:00:00Z") == " 8 Mar 26 04:00"
+    assert session_time("2026-10-11", "") == "11 Oct 26"
+    assert session_time("", "") == ""
+}
+
+test "the schedule shows each session's own time" {
+    let s = showing(.Season, races([race("1", "Australian Grand Prix")]))
+    let cells = s.tables[Page.Season.index()].rows[0].cells
+    assert cells[2] == "Melbourne, Australia"
+    assert cells[3] == " 6 Mar 26 01:30"
+    assert cells[4] == ""
+    assert cells[5] == " 7 Mar 26 02:45"
+}
+
+test "enter opens the highlighted driver and escape returns to the results" {
+    let s = showing(.Results, races([race("1", "Australian Grand Prix")]))
+    let _ = s.key('j', 0)
+    let job = expect_job(s.key(terminal.KEY_ENTER, 0))
+    assert job.request == api.Request.DriverResults { season: "2026", driver_id: "leclerc" }
+    assert s.page == Page.Results
+
+    assert s.receive(Reply { id: job.id, page: job.page, data: races([race("1", "Australian Grand Prix")]) })
+    assert s.page == Page.Driver
+    assert s.tables[Page.Driver.index()].title == "63 George Russell - Mercedes"
+    let _ = s.key(terminal.KEY_ESCAPE, 0)
+    assert s.page == Page.Results
+}
+
+test "escape from a driver loads the results when they were never shown" {
+    let s = showing(.Driver, races([race("1", "Australian Grand Prix")]))
+    assert expect_job(s.key(terminal.KEY_ESCAPE, 0)).request == api.Request.LatestResults
+}
+
+test "opening a race that has not been run stays on the schedule" {
+    let s = showing(.Season, races([race("1", "Australian Grand Prix"), race("2", "Chinese Grand Prix")]))
+    let _ = s.key('j', 0)
+    let job = expect_job(s.key('q', 0))
+    assert job.request == api.Request.Qualifying { season: "2026", round: "2" }
+    assert !s.receive(Reply { id: job.id, page: job.page, data: races([]) })
+    assert s.page == Page.Season
+}
+
+test "keys that need a row do nothing before the page has loaded" {
+    let s = State.new(.Season)
+    assert s.key(terminal.KEY_ENTER, 0) is .None
+    assert s.key('q', 0) is .None
+    let _ = s.key('j', 0)
+    assert s.tables[Page.Season.index()].selected == 0
+}
+
+test "a reply to an older request is ignored" {
+    let s = State.new(.Results)
+    let old = s.open(.Results)
+    let _ = expect_job(s.key('c', 0))
+    assert !s.receive(Reply { id: old.id, page: .Results, data: races([race("1", "Australian Grand Prix")]) })
+    assert s.page == Page.Constructors
+}
+
+test "an error is shown, then cleared by the next successful load" {
+    let s = State.new(.Season)
+    let job = s.open(.Season)
+    assert s.receive(Reply { id: job.id, page: .Season, error: "no network" })
+    let app = tui.TestApp.new<Reply>(180, 24)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("no network")
+
+    let again = expect_job(s.key('s', 0))
+    let _ = s.receive(Reply { id: again.id, page: .Season, data: races([race("1", "Australian Grand Prix")]) })
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    assert !app.contains("no network")
+    assert app.contains("Australian Grand Prix")
+}
+
+test "a short terminal scrolls to keep the highlighted row visible" {
+    let list: Vec<api.Race> = []
+    for i in 1..=24 { list.push(race("$i", "Race number $i")) }
+    let s = showing(.Season, races(move list))
+    let app = tui.TestApp.new<Reply>(180, 12)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Race number 1 ")
+    assert !app.contains("Race number 24")
+    let _ = s.key('G', 0)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Race number 24")
+    assert !app.contains("Race number 1 ")
+    assert app.contains("ctrl+c quit")
+}
+
+test "columns stay apart when a narrow terminal squeezes them" {
+    let data = races([race("1", "Australian Grand Prix")])
+    data.RaceTable.Races[0].Results[0].Time.time = "1:27:36.635"
+    let s = showing(.Results, data)
+    let app = tui.TestApp.new<Reply>(80, 24)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("1:27:")
+    assert !app.contains("1:27:36.63525")
+    assert app.contains(" 25 ")
+}
+
+test "question mark toggles the full key help" {
+    let s = State.new(.Constructors)
+    let app = tui.TestApp.new<Reply>(100, 24)
+    let _ = s.key('?', 0)
+    let _ = app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("move down")
+}
+
+test "commands and their aliases pick the first page" {
+    for name in ["schedule", "s", "season"] {
+        assert first_page(cli.parse<Command>([name.clone()])?) == Page.Season
+    }
+    assert first_page(cli.parse<Command>(["c"])?) == Page.Constructors
+    assert first_page(cli.parse<Command>(["wdc"])?) == Page.Drivers
+    assert first_page(cli.parse<Command>([])?) == Page.Results
+}

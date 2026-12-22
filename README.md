@@ -15,25 +15,25 @@
 
 ## Install
 
-### Homebrew
+This branch is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language. There are
+no prebuilt binaries for it, so build it from source on Linux or macOS. You need Blood 0.0.19 and
+Clang 16 or newer.
 
 ```shell
-brew install acifani/tap/formula1-go
+make f1go
+./f1go
 ```
 
-### Go
+Blood's TLS code has not been security-audited. `f1go` only uses it to download public race data.
+
+The released version, which also runs on Windows, is written in Go and lives on the `main` branch.
+
+## Development
 
 ```shell
-go install github.com/acifani/formula1-go/cmd/f1go
+make test
+make check
 ```
-
-### Binary
-
-Binaries are available for MacOS, Windows, and Linux for both amd64 and arm64 architectures.
-You can download them from the [release tab](https://github.com/acifani/formula1-go/releases/latest).
-
-If you want to be able to run the `f1go` command from anywhere, you will need to either
-add the binary directory to your `PATH` or move the binary in a location that is already configured.
 
 ## Usage
 

@@ -1,0 +1,546 @@
+#!/bin/sh
+# Regenerates the one-line-per-definition indexes for this repo. Both output files are
+# gitignored (intentionally untracked to avoid merge churn) and generated on demand. Run it
+# from anywhere:
+#
+#   sh skills/blood/gen-std-sig        > skills/blood/std.sig   # std/ and its bundles
+#   sh skills/blood/gen-std-sig pkg    > skills/blood/pkg.sig   # the first-party packages
+#
+# One line per public definition, qualified with its active namespace: fn (with from {},
+# needs {}, requires {} and fails {}), struct and enum with their fields collapsed onto the
+# line, impl, layer (including bundles), service and trait with their ops qualified by owner
+# (fn std.sys.Process.run ...), const and type. Test and spec files (*_tests.blood, tests.blood,
+# *_spec.blood), package.blood (a manifest, not a module), priv definitions, test blocks, /// docs
+# and @annotations are skipped. Wrapped headers and constant expressions occupy one line, and a
+# multi-line string constant (embedded WGSL, say) prints as = "...".
+# Unknown declarations go to stderr and make the command fail rather than pass a partial index.
+set -eu
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+
+mode="${1:-std}"
+case "$mode" in
+    std) tree="std" ;;
+    pkg) tree="pkg" ;;
+    *) echo "usage: sh skills/blood/gen-std-sig [std|pkg]" >&2; exit 2 ;;
+esac
+
+if [ "$mode" = "pkg" ]; then
+cat <<'HDR'
+# Every public definition in the first-party packages under pkg/ (abi, ansi, audio, audio.sfx, binfmt,
+# brotli, bsqlite, color, config, core (package blood_core), csv, diff, fuzzy, git, gpu,
+# grammar, grpc, http, http.tls, image, image.cabi, kmeans, kv, log, materials, math, math.tex, md,
+# mermaid, motion, noise, objc, parquet, pdf, pg, pool, proto, proto.gen, pty, regex,
+# schedule, shader, sql, sql.pg, sql.sqlite, svg, syntax, tar, terminal, time, timeline,
+# tls, tls.io, toml, tree_sitter, tui, ui, ui.authority, ui.desktop, ui.doc, ui.handoff, ui.inbox,
+# ui.render_plan, ui.terminal, ui.tokens, ui.web, verify, vt, walk, watch, xml, zip),
+# one line each, qualified by its namespace. This is an index for rg, not a reference: find a name
+# with rg -i 'WORD' skills/blood/pkg.sig, then read the definition (its /// docs, its attributes)
+# in pkg/ in this repo. Service and trait ops are qualified with their owner's name.
+# priv definitions, test files (*_tests.blood, tests.blood, *_spec.blood) and package.blood are
+# not shown.
+# Regenerate after editing pkg/: sh skills/blood/gen-std-sig pkg > skills/blood/pkg.sig
+HDR
+else
+cat <<'HDR'
+# Every public definition in std/ (bind, cli and ws included; abi lives in pkg/abi), one line each, qualified by its
+# namespace. This is an index for rg, not a reference: find a name with
+# rg -i 'WORD' skills/blood/std.sig, then read the definition (its /// docs, its attributes)
+# in std/ in this repo. Service and trait ops are qualified with their owner's name.
+# priv definitions, std.rt internals and test files are not shown.
+# Regenerate after editing std/: sh skills/blood/gen-std-sig > skills/blood/std.sig
+HDR
+fi
+
+files="$(find "$repo/$tree" \
+    -name '*.blood' ! -name '*_tests.blood' ! -name 'tests.blood' ! -name '*_spec.blood' ! -name 'package.blood' | sort)"
+
+awk -f - $files <<'AWK'
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+
+function warn(what) {
+    failed = 1
+    printf "gen-std-sig: %s at %s:%d\n", what, FILENAME, FNR > "/dev/stderr"
+}
+
+# Consume balanced parens of a (possibly multi-line) @attr(...) call.
+function eat_attr_parens(s,    i, c, in_str, esc) {
+    in_str = 0; esc = 0
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (in_str) {
+            if (esc) esc = 0
+            else if (c == "\\") esc = 1
+            else if (c == "\"") in_str = 0
+        } else {
+            if (c == "\"") in_str = 1
+            else if (c == "(") attr_depth++
+            else if (c == ")") {
+                attr_depth--
+                if (attr_depth == 0) return trim(substr(s, i + 1))
+            }
+        }
+    }
+    return ""
+}
+
+# Strip leading annotations (including multi-line ones) and the optional pub marker.
+function strip_attrs(s) {
+    if (attr_depth > 0) s = eat_attr_parens(s)
+    while (attr_depth == 0 && s ~ /^@/) {
+        sub(/^@[A-Za-z0-9_.#]+/, "", s)
+        if (substr(s, 1, 1) == "(") s = eat_attr_parens(s)
+        s = trim(s)
+    }
+    sub(/^pub[ \t]+/, "", s)
+    return s
+}
+
+# s is a completed one-line definition whose tail is " { body }": return the header alone.
+function cut_body(s,    i, c, d, in_str) {
+    d = 0; in_str = 0
+    for (i = length(s); i > 0; i--) {
+        c = substr(s, i, 1)
+        if (c == "\"" && (i == 1 || substr(s, i - 1, 1) != "\\")) in_str = !in_str
+        if (!in_str) {
+            if (c == "}") d++
+            else if (c == "{") {
+                d--
+                if (d == 0) return trim(substr(s, 1, i - 1))
+            }
+        }
+    }
+    return trim(s)
+}
+
+# The offset of the '{' that opens the body of fn text, or 0 while the header is still open.
+# The last brace at depth 0 outside parentheses is the candidate body: a depth-0 brace with code
+# after it is an inline body, and one ending the text is the body unless the word before it opens a
+# braced clause (fails/needs, or from outside a requires predicate), which is why a multi-line
+# requires/needs/fails header still yields one definition.
+function body_brace_at(text,    i, n, c, d, pd, in_str, esc, h) {
+    d = 0; pd = 0; in_str = 0; esc = 0
+    n = length(text)
+    for (i = 1; i <= n; i++) {
+        c = substr(text, i, 1)
+        if (in_str) {
+            if (esc) esc = 0
+            else if (c == "\\") esc = 1
+            else if (c == "\"") in_str = 0
+            continue
+        }
+        if (c == "\"") { in_str = 1; continue }
+        if (c == "(" || c == "[") { pd++; continue }
+        if (c == ")" || c == "]") { if (pd > 0) pd--; continue }
+        if (c == "{") {
+            if (pd == 0 && d == 0) {
+                h = trim(substr(text, 1, i - 1))
+                if (h ~ /(^|[ \t])(fails|needs)$/) { d = 1; continue }
+                if (h ~ /(^|[ \t])from$/ && text !~ /(^|[ \t(])requires[ \t(]/) { d = 1; continue }
+                # A braced type pattern inside a requires/where predicate (is Some { .. }) closes on
+                # its own line and is not the body.
+                if (text ~ /(^|[ \t(])(requires|where)[ \t(]/ && brace_closes(text, i)) { d = 1; continue }
+                return i
+            }
+            d++
+        } else if (c == "}") {
+            if (d > 0) d--
+        }
+    }
+    return 0
+}
+
+# Whether the body brace at text[at] and its matching '}' both sit on this line.
+function brace_closes(text, at,    i, n, c, d, in_str, esc) {
+    d = 0; in_str = 0; esc = 0
+    n = length(text)
+    for (i = at; i <= n; i++) {
+        c = substr(text, i, 1)
+        if (in_str) {
+            if (esc) esc = 0
+            else if (c == "\\") esc = 1
+            else if (c == "\"") in_str = 0
+            continue
+        }
+        if (c == "\"") { in_str = 1; continue }
+        if (c == "{") d++
+        else if (c == "}") {
+            if (d > 0) d--
+            if (d == 0) return 1
+        }
+    }
+    return 0
+}
+
+function qual_name(name,    root) {
+    if (ns == "") return name
+    if (index(name, ns ".") == 1) return name
+    root = ns; sub(/\..*$/, "", root)
+    if (index(name, root ".") == 1) return name
+    return ns "." name
+}
+
+# Qualify the declared identifier right after keyword prefix pfx in s.
+function qual_after(s, pfx,    rest, name, tail) {
+    if (index(s, pfx) != 1) return s
+    rest = substr(s, length(pfx) + 1)
+    if (match(rest, /^[A-Za-z_][A-Za-z0-9_.#]*/)) {
+        name = substr(rest, RSTART, RLENGTH)
+        tail = substr(rest, RSTART + RLENGTH)
+        return pfx qual_name(name) tail
+    }
+    return s
+}
+
+function qualify_decl(s, k) {
+    if (k == "fn") return qual_after(s, "fn ")
+    if (k == "struct") return qual_after(s, "struct ")
+    if (k == "enum") return qual_after(s, "enum ")
+    if (k == "const") return qual_after(s, "const ")
+    if (k == "type") return qual_after(s, "type ")
+    if (k == "trait") return qual_after(s, "trait ")
+    if (k == "layer") return qual_after(s, "layer ")
+    if (k == "service") {
+        if (s ~ /^extern[ \t]+service[ \t]+/) {
+            sub(/^extern[ \t]+service[ \t]+/, "extern service ", s)
+            return qual_after(s, "extern service ")
+        }
+        return qual_after(s, "service ")
+    }
+    return s
+}
+
+function print_or(text) { if (emit) print text }
+
+# Emit a single-line "trait Foo { fn bar(...) -> T }" or "service Foo { fn bar(...) }"
+function emit_inline_iface(text,    hdr, body, op, i, n, parts) {
+    i = index(text, "{")
+    hdr = trim(substr(text, 1, i - 1))
+    body = trim(substr(text, i + 1))
+    sub(/}[ \t]*$/, "", body)
+    body = trim(body)
+    print_or(hdr)
+    owner = hdr
+    sub(/^(shareable[ \t]+)?(extern[ \t]+)?service[ \t]+/, "", owner)
+    sub(/^trait[ \t]+/, "", owner)
+    if (match(owner, /<.*>/)) owner = substr(owner, 1, RSTART - 1)
+    if (body == "") return
+    n = split(body, parts, /;/)
+    for (i = 1; i <= n; i++) {
+        op = trim(parts[i])
+        if (op == "") continue
+        op = strip_attrs(op)
+        if (op ~ /^(priv[ \t]+)?fn[ \t]/) {
+            if (op ~ /^priv[ \t]/) continue
+            print_or("fn " owner "." substr(op, 4))
+        }
+    }
+}
+
+# The opening line can already contain array elements. Count only delimiters in code.
+function array_delta(s,    opens) {
+    gsub(/"([^"\\]|\\.)*"|'([^'\\]|\\.)*'/, "", s)
+    sub(/\/\/.*/, "", s)
+    opens = gsub(/\[/, "", s)
+    return opens - gsub(/\]/, "", s)
+}
+
+# Whether s ends inside a "..." string literal (a multi-line string constant), ignoring '"' chars.
+function str_open(s,    i, c, in_str, esc) {
+    gsub(/'([^'\\]|\\.)'/, "", s)
+    in_str = 0; esc = 0
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (in_str) {
+            if (esc) esc = 0
+            else if (c == "\\") esc = 1
+            else if (c == "\"") in_str = 0
+        } else if (c == "\"") in_str = 1
+        else if (c == "/" && substr(s, i + 1, 1) == "/") return 0
+    }
+    return in_str
+}
+
+# Whether a line inside an open string literal closes it (an unescaped '"' leaves it closed).
+# Once closed, the rest is code: skip char literals such as '"' and stop at a // comment.
+function str_closes(s,    i, c, in_str, esc) {
+    in_str = 1; esc = 0
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (in_str) {
+            if (esc) esc = 0
+            else if (c == "\\") esc = 1
+            else if (c == "\"") in_str = 0
+        } else if (c == "'" && match(substr(s, i), /^'([^'\\]|\\.)'/)) i += RLENGTH - 1
+        else if (c == "/" && substr(s, i + 1, 1) == "/") return 1
+        else if (c == "\"") in_str = 1
+    }
+    return !in_str
+}
+
+# Resolve lookahead before changing the namespace, including between input files.
+function finish_file() {
+    if (state == "const") print_or(buf)
+    else if (state == "maybe") print_or(cut_body(pending))
+    else if (state == "opmaybe") print_or(cut_body(obuf))
+    else if (state == "hdr") print_or(cut_body(buf))
+    else if (state == "skip_str") { failed = 1; printf "gen-std-sig: unterminated multi-line string constant in %s\n", str_file > "/dev/stderr" }
+}
+
+FNR == 1 { finish_file(); state = "top"; ns = ""; obuf = ""; pending = ""; attr_depth = 0; svc_emit = 1 }
+{
+    raw = $0
+    sub(/\r$/, "", raw)
+    t = trim(raw)
+
+    # The body of a multi-line string constant is text, never a definition.
+    if (state == "skip_str") { if (str_closes(raw)) state = "top"; next }
+
+    if (t ~ /^\/\//) next
+
+    # A semicolon is optional. Keep the previous expression only if this line extends it.
+    if (state == "const") {
+        if (t == "") next
+        if (t ~ /^[-+*\/%|&^<>)]/ || buf ~ /[-+*\/%|&^<>=,(]$/) {
+            feed(buf " " t)
+            next
+        }
+        print_or(buf)
+        state = "top"
+    }
+
+    # Flush a pending headerless service/trait op before closing brace, next op, or @attr.
+    if (state == "svcjoin") {
+        if (raw ~ /^\}/ || t ~ /^@/ || t ~ /^((pub|priv)[ \t]+)?fn[ \t]/) {
+            print_or(obuf)
+            obuf = ""
+            state = "svc"
+        }
+    }
+
+    # A fresh line ending in `}` looks like a one-line definition, but a header may continue
+    # with a requires/where/needs/from/fails clause on the next line before its body `{`.
+    if (state == "maybe") {
+        if (t ~ /^(requires|where|needs|from|fails)[ \t({]/) {
+            buf = pending " " t
+            pending = ""
+            state = "hdr"
+            next
+        }
+        print_or(cut_body(pending))
+        pending = ""
+        state = "top"
+    }
+    if (state == "opmaybe") {
+        if (t ~ /^(requires|where|needs|from|fails)[ \t({]/) {
+            obuf = obuf " " t
+            state = "svcjoin"
+            next
+        }
+        print_or(cut_body(obuf))
+        obuf = ""
+        state = "svc"
+    }
+
+    if (state == "top" || state == "svc") {
+        t = strip_attrs(t)
+        if (t == "") next
+    } else if (t ~ /^@/) {
+        next
+    }
+
+    if (state == "top") {
+        if (t == "") next
+        if (t ~ /^namespace[ \t]+/) {
+            ns = t
+            sub(/^namespace[ \t]+/, "", ns)
+            sub(/;$/, "", ns)
+            ns = trim(ns)
+            next
+        }
+        if (t ~ /^test[ \t]/) {
+            if (t ~ /\}$/ && t ~ /\{/) next
+            state = "skip"; back = "top"; next
+        }
+
+        emit = 1; mod = ""
+        s = t
+        if (s ~ /^priv[ \t]/) { emit = 0; sub(/^priv[ \t]+/, "", s) }
+        if (s ~ /^linear[ \t]/) { mod = "linear "; sub(/^linear[ \t]+/, "", s) }
+        if (s ~ /^shareable[ \t]/) { mod = mod "shareable "; sub(/^shareable[ \t]+/, "", s) }
+
+        if (s ~ /^fn[ \t]/) kind = "fn"
+        else if (s ~ /^struct[ \t]/) kind = "struct"
+        else if (s ~ /^enum[ \t]/) kind = "enum"
+        else if (s ~ /^const[ \t]/) kind = "const"
+        else if (s ~ /^type[ \t]/) kind = "type"
+        else if (s ~ /^service[ \t]/) kind = "service"
+        else if (s ~ /^extern[ \t]+service[ \t]/) kind = "service"
+        else if (s ~ /^trait[ \t]/) kind = "trait"
+        else if (s ~ /^layer[ \t]/) kind = "layer"
+        else if (s ~ /^impl([ \t<({]|$)/) kind = "impl"
+        else { warn("unmatched line: " trim(raw)); next }
+
+        s = qualify_decl(s, kind)
+        if (s ~ /^(extern[ \t]+)?(fn|struct|enum|const|type|trait|layer|service)[ \t]+std\.rt\./ || (kind == "impl" && (ns == "std.rt" || ns ~ /^std\.rt\./ || s ~ /[ \t]for[ \t]+std\.rt\./))) {
+            emit = 0
+        }
+        buf = mod s
+        state = "hdr"
+        fresh = 1
+        feed(buf)
+        next
+    }
+
+    if (state == "hdr") { fresh = 0; feed(buf " " t); next }
+
+    if (state == "collect") {
+        if (raw ~ /^\}/) {
+            cb = trim(cbuf); sub(/,$/, "", cb)
+            if (cb == "") print_or("{}")
+            else print_or(" " cb " }")
+            state = "top"
+        } else cbuf = cbuf " " t
+        next
+    }
+
+    if (state == "skip_arr") {
+        array_depth += array_delta(t)
+        if (array_depth <= 0) state = "top"
+        next
+    }
+
+    if (state == "svc") {
+        if (raw ~ /^\}/) { state = "top"; next }
+        if (t ~ /^(priv[ \t]+)?fn[ \t]/) {
+            op = t
+            if (op ~ /^priv[ \t]/) { emit = 0; sub(/^priv[ \t]+/, "", op) } else emit = svc_emit
+            obuf = "fn " owner "." substr(op, 4)
+            fresh = 1
+            opfeed(obuf)
+            next
+        }
+        if (t != "") warn("unmatched in service body: " t)
+        next
+    }
+
+    if (state == "svcjoin") { fresh = 0; opfeed(obuf " " t); next }
+
+    if (state == "skip") { if (raw ~ /^\}/) state = back; next }
+
+    warn("unmatched state " state ": " t)
+}
+
+function feed(text,    h) {
+    sub(/\( /, "(", text); sub(/, \)/, ",)", text)
+    if (kind == "fn") {
+        h = body_brace_at(text)
+        if (h > 0) {
+            print_or(trim(substr(text, 1, h - 1)))
+            if (brace_closes(text, h)) state = "top"
+            else { state = "skip"; back = "top" }
+            return
+        }
+        if (text ~ /\{$/) { buf = text; return }
+    }
+    if (kind == "const") {
+        if (str_open(text)) {
+            sub(/[ \t]*=.*$/, "", text)
+            print_or(text " = \"...\"")
+            state = "skip_str"; str_file = FILENAME ":" FNR
+            return
+        }
+        if (text ~ /^[^=]*=[ \t]*\[/ && (array_depth = array_delta(text)) > 0) {
+            sub(/[ \t]*=[ \t]*\[.*/, "", text)
+            print_or(text)
+            state = "skip_arr"
+            return
+        }
+        if (text ~ /;$/) { sub(/;$/, "", text); print_or(text); state = "top"; return }
+        if (text ~ /=.*\{$/) {
+            sub(/[ \t]*\{$/, " { ... }", text)
+            print_or(text)
+            state = "skip"; back = "top"
+            return
+        }
+        buf = text
+        if (text ~ /=/) state = "const"
+        return
+    }
+    if (kind == "type") {
+        sub(/;$/, "", text)
+        print_or(text)
+        state = "top"
+        return
+    }
+    if (kind == "layer" && text ~ /=[ \t]*\{/) {
+        if (text ~ /\}[ \t]*;?$/) {
+            sub(/[ \t]*;$/, "", text)
+            print_or(text)
+            state = "top"
+            return
+        }
+        if (text ~ /\{$/) {
+            h = text; sub(/[ \t]*\{$/, "", h)
+            if (emit) printf "%s {", h
+            cbuf = ""
+            state = "collect"
+            return
+        }
+    }
+    if (kind == "fn" && text ~ /=[ \t]*@intrinsic\(/) {
+        sub(/;$/, "", text)
+        print_or(text)
+        state = "top"
+        return
+    }
+    if (text ~ /;$/) { sub(/;$/, "", text); print_or(text); state = "top"; return }
+    if (text ~ /\{$/) { buf = text; header_done(); return }
+    if (fresh && text ~ /\}$/) {
+        if (kind == "struct" || kind == "enum") print_or(text)
+        else if (kind == "service" || kind == "trait") emit_inline_iface(text)
+        else { pending = text; state = "maybe"; return }
+        state = "top"; return
+    }
+    buf = text
+}
+
+function opfeed(text) {
+    if (text ~ /;$/) { sub(/[ \t]*;$/, "", text); print_or(text); obuf = ""; state = "svc"; return }
+    if (text ~ /\{$/) { sub(/[ \t]*\{$/, "", text); print_or(text); obuf = ""; state = "skip"; back = "svc"; return }
+    if (text ~ /=[ \t]*"[^"]*"$/) { print_or(text); obuf = ""; state = "svc"; return }
+    if (text ~ /(fails|needs|from)[ \t]*\{[^{}]*\}$/) { print_or(text); obuf = ""; state = "svc"; return }
+    if (fresh && text ~ /\}$/) { obuf = text; state = "opmaybe"; return }
+    obuf = text
+    state = "svcjoin"
+}
+
+function header_done(    h) {
+    if (kind == "struct" || kind == "enum") {
+        h = buf; sub(/[ \t]*\{$/, "", h)
+        if (emit) printf "%s {", h
+        cbuf = ""
+        state = "collect"
+        return
+    }
+    if (kind == "service" || kind == "trait") {
+        h = buf; sub(/[ \t]*\{$/, "", h)
+        print_or(h)
+        owner = h
+        sub(/^(shareable[ \t]+)?(extern[ \t]+)?service[ \t]+/, "", owner)
+        sub(/^trait[ \t]+/, "", owner)
+        if (match(owner, /<.*>/)) owner = substr(owner, 1, RSTART - 1)
+        svc_emit = emit
+        state = "svc"
+        return
+    }
+    h = buf; sub(/[ \t]*\{$/, "", h)
+    print_or(h)
+    state = "skip"; back = "top"
+}
+
+END {
+    finish_file()
+    if (failed) exit 1
+}
+AWK

@@ -1,0 +1,110 @@
+/// Draws the state: title, table, key help.
+namespace f1go
+
+const BORDER: tui.Color = tui.Color.palette(240)
+const PURPLE: tui.Color = tui.Color.palette(57)
+const CREAM: tui.Color = tui.Color.palette(229)
+
+/// Lines around the rows: blank, title, border, header, rule, border.
+const CHROME: u64 = 6
+
+pub fn draw(mut s: State, mut v: tui.View<Reply>) {
+    let help_lines: u64 = if s.show_help { 4 } else { 1 }
+    let taken = CHROME + help_lines
+    let height = v.height().to_u64()
+    s.fit(if height > taken { height - taken } else { 1 })
+
+    let page = s.page
+    let table = s.tables[page.index()]
+    let room = s.room
+    let show_help = s.show_help
+    v.col(width: .Fill, height: .Fill, align: .Start, padding: tui.Insets { top: 1 }) { v =>
+        v.row(padding: tui.Insets { left: 1 }) { v =>
+            v.text_untrusted(" ${table.title} ", background: PURPLE, bold: true)
+        }
+        v.col(border: .Single, border_color: BORDER) { v =>
+            if table.error.len() > 0 {
+                v.text_untrusted(table.error, width: .fixed(58), wrap: true)
+            } else {
+                draw_table(mut v, page, table, room)
+            }
+        }
+        v.row(padding: tui.Insets { left: 1 }) { v => draw_help(mut v, show_help) }
+    }
+}
+
+priv fn draw_table(mut v: tui.View<Reply>, page: Page, table: Table, room: u64) {
+    let columns = page.columns()
+    v.row() { v =>
+        for c in columns {
+            // Padding inside the cell keeps columns apart when a narrow terminal squeezes them.
+            v.box(width: .fixed(c.width + 2), padding: tui.Insets.x(1)) { v =>
+                v.text(c.title, height: .fixed(1), bold: true)
+            }
+        }
+    }
+    v.divider(foreground: BORDER)
+    let end = std.num.min(table.top + room, table.rows.len())
+    for i in table.top..end {
+        let selected = page.selectable() && i == table.selected
+        let background = if selected { PURPLE } else { tui.Color {} }
+        let foreground = if selected { CREAM } else { tui.Color {} }
+        v.row(background: background) { v =>
+            for n in 0..columns.len() {
+                v.box(width: .fixed(columns[n].width + 2), padding: tui.Insets.x(1)) { v =>
+                    v.text_untrusted(table.rows[i].cells[n], height: .fixed(1), foreground: foreground)
+                }
+            }
+        }
+    }
+}
+
+priv fn hint(mut v: tui.View<Reply>, key: str, what: str) {
+    let theme = v.theme()
+    v.row(gap: 1) { v =>
+        v.text(key, foreground: theme.quiet.foreground)
+        v.text(what, foreground: theme.faint.foreground)
+    }
+}
+
+priv fn separator(mut v: tui.View<Reply>) {
+    let theme = v.theme()
+    v.text("•", foreground: theme.faint.foreground)
+}
+
+priv fn draw_help(mut v: tui.View<Reply>, full: bool) {
+    if !full {
+        v.row(gap: 1) { v =>
+            hint(mut v, "s", "schedule")
+            separator(mut v)
+            hint(mut v, "d", "wdc")
+            separator(mut v)
+            hint(mut v, "c", "wcc")
+            separator(mut v)
+            hint(mut v, "q", "qualifying")
+            separator(mut v)
+            hint(mut v, "?", "toggle help")
+            separator(mut v)
+            hint(mut v, "ctrl+c", "quit")
+        }
+        return
+    }
+    v.row(gap: 4, align: .Start) { v =>
+        v.col() { v =>
+            hint(mut v, "s", "schedule")
+            hint(mut v, "d", "wdc")
+            hint(mut v, "c", "wcc")
+            hint(mut v, "q", "qualifying")
+        }
+        v.col() { v =>
+            hint(mut v, "↑/k  ", "move up")
+            hint(mut v, "↓/j  ", "move down")
+            hint(mut v, "enter", "select")
+        }
+        v.col() { v =>
+            hint(mut v, "?     ", "toggle help")
+            hint(mut v, "ctrl+c", "quit")
+            hint(mut v, "esc   ", "back")
+        }
+    }
+}

@@ -1,0 +1,80 @@
+namespace top3
+
+pub struct Entry { name: str, total: i64 }
+
+/// Sum scores per name from "name,score" lines; blank lines skipped.
+pub fn totals(text: str) -> Map<str, i64> fails { std.Malformed, std.Overflow, std.NotFound } {
+    let m = Map.new()
+    for line in text.split("\n") {
+        let l = line.trim()
+        if l.len() > 0 {
+            let kv = l.split_once(",")?
+            let score = std.num.parse_i64(kv.after.trim())?
+            let name = kv.before.trim()
+            let old = m.lookup(name) ?? 0
+            m.insert(name, old + score)
+        }
+    }
+    m
+}
+
+pub fn ranked(m: Map<str, i64>) -> Vec<Entry> {
+    let v = []
+    for name in move m.keys() {
+        let total = m.lookup(name) ?? 0
+        v.push(Entry { name: name.clone(), total })
+    }
+    v.sort_by { a, b =>
+        match b.total.cmp(a.total) {
+            .Equal => a.name.cmp(b.name),
+            o => o,
+        }
+    }
+    v
+}
+
+pub fn report(v: Vec<Entry>, n: u64) -> str {
+    let out = ""
+    let i = 0
+    for e in v {
+        if i < n {
+            out.push(e.name)
+            out.push(" ")
+            out.push_i64(e.total)
+            out.push("\n")
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn top3(text: str) -> str fails { std.Malformed, std.Overflow, std.NotFound } {
+    report(ranked(totals(text)?), 3)
+}
+
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let path = try { std.os.env("SCORES")? } catch { std.NotFound {} => "scores.csv" }
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        std.os.print(top3(text)?)?
+        0
+    } catch {
+        std.sys.IoError { kind: _, path: p } => {
+            try { std.os.eprint("cannot read file\n")?; () } catch { std.os.Errno { code: _ } => () }
+            1
+        },
+        std.Malformed { at: _ } => 2,
+        std.Overflow {} => 2,
+        std.NotFound {} => 2,
+        std.os.Errno { code: _ } => 1,
+    }
+}
+
+test "top3 sums and sorts" {
+    let got = try { top3("ann,5\nbob,3\nann,4\ncy,10\ndee,1\n")? } catch { std.Malformed { .. } => "error", std.Overflow {} => "error", std.NotFound {} => "error" }
+    assert got == "cy 10\nann 9\nbob 3\n"
+}
+
+test "bad line is malformed" {
+    assert try { top3("ann,x\n")?; false } catch { std.Malformed { at: _ } => true, _ => false }
+}

@@ -1,0 +1,431 @@
+/// Application state: which page is open, what it shows, and how keys and responses change it.
+namespace f1go
+
+@derive(Copy, Eq)
+pub enum Page {
+    Results
+    Constructors
+    Drivers
+    Season
+    Qualifying
+    Driver
+}
+
+pub fn Page.index(p: Page) -> u64 {
+    match p {
+        .Results => 0
+        .Constructors => 1
+        .Drivers => 2
+        .Season => 3
+        .Qualifying => 4
+        .Driver => 5
+    }
+}
+
+/// Whether rows of this page can be opened, and so show a highlighted row.
+pub fn Page.selectable(p: Page) -> bool {
+    p is .Results | .Drivers | .Season
+}
+
+pub struct Column {
+    pub title: str
+    pub width: u16
+}
+
+pub fn Page.columns(p: Page) -> Vec<Column> {
+    match p {
+        .Results => [
+            Column { title: "#", width: 4 },
+            Column { title: "Driver", width: 25 },
+            Column { title: "Team", width: 20 },
+            Column { title: "Status", width: 15 },
+            Column { title: "Time", width: 12 },
+            Column { title: "Pts", width: 4 },
+        ]
+        .Constructors => [
+            Column { title: "#", width: 4 },
+            Column { title: "Team", width: 20 },
+            Column { title: "Pts", width: 4 },
+            Column { title: "Wins", width: 4 },
+        ]
+        .Drivers => [
+            Column { title: "#", width: 4 },
+            Column { title: "Driver", width: 25 },
+            Column { title: "Team", width: 20 },
+            Column { title: "Pts", width: 4 },
+            Column { title: "Wins", width: 4 },
+        ]
+        .Season => [
+            Column { title: "#", width: 2 },
+            Column { title: "Race", width: 25 },
+            Column { title: "Circuit", width: 25 },
+            Column { title: "FP1 Time", width: 20 },
+            Column { title: "FP2 Time", width: 20 },
+            Column { title: "FP3 Time", width: 20 },
+            Column { title: "Quali Time", width: 20 },
+            Column { title: "Race Time", width: 20 },
+        ]
+        .Qualifying => [
+            Column { title: "#", width: 4 },
+            Column { title: "Driver", width: 25 },
+            Column { title: "Team", width: 20 },
+            Column { title: "Q1", width: 10 },
+            Column { title: "Q2", width: 10 },
+            Column { title: "Q3", width: 10 },
+        ]
+        .Driver => [
+            Column { title: "#", width: 4 },
+            Column { title: "Race", width: 25 },
+            Column { title: "Pos", width: 4 },
+            Column { title: "Pts", width: 4 },
+            Column { title: "Status", width: 15 },
+        ]
+    }
+}
+
+/// One table row. `link` is what opening it needs: a driver ID, or a round on the season page.
+pub struct Row {
+    pub cells: Vec<str>
+    pub link: str = ""
+}
+
+pub struct Table {
+    pub title: str
+    pub season: str = ""
+    pub round: str = ""
+    pub rows: Vec<Row> = []
+    /// Shown instead of the rows when loading failed.
+    pub error: str = ""
+    pub selected: u64 = 0
+    /// First visible row.
+    pub top: u64 = 0
+}
+
+pub struct State {
+    pub page: Page
+    pub tables: Vec<Table>
+    pub show_help: bool = false
+    /// Rows that fit on screen, as of the last frame.
+    pub room: u64 = 10
+    /// Number of the newest request. Replies to older ones are ignored.
+    pub latest: u64 = 0
+}
+
+/// A request for the background workers.
+pub struct Job {
+    pub id: u64
+    pub page: Page
+    pub request: api.Request
+}
+
+/// A worker's answer to the job with the same `id`.
+pub struct Reply {
+    pub id: u64
+    pub page: Page
+    pub data: api.Data = api.Data {}
+    pub error: str = ""
+}
+
+/// What the event loop has to do after a key press.
+pub enum Effect {
+    None
+    Redraw
+    Load { job: Job }
+}
+
+pub fn State.new(page: Page) -> State {
+    State {
+        page,
+        tables: [
+            Table { title: "Race results" },
+            Table { title: "Constructor Standings" },
+            Table { title: "Driver Standings" },
+            Table { title: "Season Schedule" },
+            Table { title: "Qualifying results" },
+            Table { title: "Driver results" },
+        ],
+    }
+}
+
+pub fn State.job(mut s: State, page: Page, move request: api.Request) -> Job {
+    s.latest += 1
+    Job { id: s.latest, page, request }
+}
+
+/// Opens a top-level page and reloads it.
+pub fn State.open(mut s: State, page: Page) -> Job {
+    s.page = page
+    let request: api.Request = match page {
+        .Constructors => .ConstructorStandings
+        .Drivers => .DriverStandings
+        .Season => .Schedule
+        _ => .LatestResults
+    }
+    s.job(page, move request)
+}
+
+/// Applies a worker's reply. Returns whether anything changed.
+pub fn State.receive(mut s: State, reply: Reply) -> bool {
+    if reply.id != s.latest { return false }
+    let at = reply.page.index()
+    if reply.error.len() > 0 {
+        s.tables[at].error = reply.error.clone()
+        s.page = reply.page
+        return true
+    }
+    // The race has not happened yet: stay on the schedule.
+    let drill_in = reply.page is .Results | .Qualifying
+    if drill_in && s.page != reply.page && reply.data.RaceTable.Races.len() == 0 { return false }
+
+    s.tables[at] = table_for(reply.page, reply.data)
+    s.page = reply.page
+    true
+}
+
+priv fn table_for(page: Page, data: api.Data) -> Table {
+    match page {
+        .Results => results_table(data.RaceTable)
+        .Constructors => constructors_table(data.StandingsTable)
+        .Drivers => drivers_table(data.StandingsTable)
+        .Season => season_table(data.RaceTable)
+        .Qualifying => qualifying_table(data.RaceTable)
+        .Driver => driver_table(data.RaceTable)
+    }
+}
+
+priv fn full_name(d: api.Driver) -> str { "${d.givenName} ${d.familyName}" }
+
+priv fn results_table(t: api.RaceTable) -> Table {
+    let table = Table { title: "Race results", season: t.season.clone(), round: t.round.clone() }
+    if t.Races.len() == 0 { return table }
+    let race = t.Races[0]
+    table.title = "${race.raceName} results"
+    for r in race.Results {
+        table.rows.push(Row {
+            cells: [
+                r.positionText.clone(),
+                "${r.number} ${full_name(r.Driver)}",
+                r.Constructor.name.clone(),
+                r.status.clone(),
+                r.Time.time.clone(),
+                r.points.clone(),
+            ],
+            link: r.Driver.driverId.clone(),
+        })
+    }
+    table
+}
+
+priv fn qualifying_table(t: api.RaceTable) -> Table {
+    let table = Table { title: "Qualifying results", season: t.season.clone(), round: t.round.clone() }
+    if t.Races.len() == 0 { return table }
+    let race = t.Races[0]
+    table.title = "${race.raceName} qualifying results"
+    for r in race.QualifyingResults {
+        table.rows.push(Row {
+            cells: [
+                r.position.clone(),
+                "${r.number} ${full_name(r.Driver)}",
+                r.Constructor.name.clone(),
+                r.Q1.clone(),
+                r.Q2.clone(),
+                r.Q3.clone(),
+            ],
+        })
+    }
+    table
+}
+
+priv fn driver_table(t: api.RaceTable) -> Table {
+    let table = Table { title: "Driver results", season: t.season.clone() }
+    for race in t.Races {
+        if race.Results.len() == 0 { continue }
+        let r = race.Results[0]
+        // The last race wins, so the title names the driver's current team.
+        table.title = "${r.Driver.permanentNumber} ${full_name(r.Driver)} - ${r.Constructor.name}"
+        table.rows.push(Row {
+            cells: [
+                race.round.clone(),
+                race.raceName.clone(),
+                r.positionText.clone(),
+                r.points.clone(),
+                r.status.clone(),
+            ],
+        })
+    }
+    table
+}
+
+priv fn drivers_table(t: api.StandingsTable) -> Table {
+    let table = Table { title: "Driver Standings", season: t.season.clone() }
+    if t.StandingsLists.len() == 0 { return table }
+    for d in t.StandingsLists[0].DriverStandings {
+        let teams = d.Constructors.len()
+        table.rows.push(Row {
+            cells: [
+                d.positionText.clone(),
+                "${d.Driver.permanentNumber} ${full_name(d.Driver)}",
+                if teams > 0 { d.Constructors[teams - 1].name.clone() } else { "" },
+                d.points.clone(),
+                d.wins.clone(),
+            ],
+            link: d.Driver.driverId.clone(),
+        })
+    }
+    table
+}
+
+priv fn constructors_table(t: api.StandingsTable) -> Table {
+    let table = Table { title: "Constructor Standings", season: t.season.clone() }
+    if t.StandingsLists.len() == 0 { return table }
+    for c in t.StandingsLists[0].ConstructorStandings {
+        table.rows.push(Row {
+            cells: [c.positionText.clone(), c.Constructor.name.clone(), c.points.clone(), c.wins.clone()],
+        })
+    }
+    table
+}
+
+priv fn season_table(t: api.RaceTable) -> Table {
+    let table = Table { title: "Season Schedule", season: t.season.clone() }
+    for race in t.Races {
+        table.rows.push(Row {
+            cells: [
+                race.round.clone(),
+                race.raceName.clone(),
+                "${race.Circuit.Location.locality}, ${race.Circuit.Location.country}",
+                session_time(race.FirstPractice.date, race.FirstPractice.time),
+                session_time(race.SecondPractice.date, race.SecondPractice.time),
+                session_time(race.ThirdPractice.date, race.ThirdPractice.time),
+                session_time(race.Qualifying.date, race.Qualifying.time),
+                session_time(race.date, race.time),
+            ],
+            link: race.round.clone(),
+        })
+    }
+    table
+}
+
+/// Formats an API date and time as ` 8 Mar 26 04:00`. Empty when the session does not exist, and
+/// the date alone when its time is not known.
+pub fn session_time(date: str, time: str) -> str {
+    if date.len() == 0 { return "" }
+    let clock = if time.len() == 0 { "00:00:00Z" } else { time.clone() }
+    let format = if time.len() == 0 { "%e %b %y" } else { "%e %b %y %H:%M" }
+    try {
+        std.time.format_civil(std.time.utc(std.time.parse_rfc3339("${date}T$clock")?), format)
+    } catch {
+        std.Malformed { .. } => "$date $time"
+    }
+}
+
+/// Moves by `delta` rows: the highlighted row where there is one, otherwise the scroll position.
+pub fn State.move_by(mut s: State, delta: i64) {
+    let selectable = s.page.selectable()
+    let room = s.room
+    let at = s.page.index()
+    let rows = s.tables[at].rows.len()
+    if selectable {
+        s.tables[at].selected = step(s.tables[at].selected, delta, rows)
+    } else {
+        let last_top = if rows > room { rows - room + 1 } else { 1 }
+        s.tables[at].top = step(s.tables[at].top, delta, last_top)
+    }
+}
+
+/// `at + delta`, kept inside `0..count`.
+priv fn step(at: u64, delta: i64, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    let to = at.to_i64() + delta
+    if to < 0 { return 0 }
+    std.num.min(to.to_u64(), count - 1)
+}
+
+/// Records how many rows fit and scrolls so the highlighted row stays visible.
+pub fn State.fit(mut s: State, room: u64) {
+    s.room = room
+    let selectable = s.page.selectable()
+    let at = s.page.index()
+    let rows = s.tables[at].rows.len()
+    let selected = s.tables[at].selected
+    let top = s.tables[at].top
+    if selectable {
+        if selected < top { top = selected }
+        if selected >= top + room { top = selected + 1 - room }
+    }
+    let last_top = if rows > room { rows - room } else { 0 }
+    s.tables[at].top = std.num.min(top, last_top)
+}
+
+const FAR: i64 = 1_000_000
+
+/// Handles a key press. Ctrl-C is left to the event loop, which quits.
+pub fn State.key(mut s: State, code: u32, mods: u8) -> Effect {
+    let page = s.room.to_i64()
+    if mods == terminal.MOD_CTRL {
+        if code == 'u' { s.move_by(0 - page / 2) } else if code == 'd' { s.move_by(page / 2) } else { return .None }
+        return .Redraw
+    }
+    if code == '?' {
+        s.show_help = !s.show_help
+        return .Redraw
+    }
+    if code == 'c' { return .Load { job: s.open(.Constructors) } }
+    if code == 'd' { return .Load { job: s.open(.Drivers) } }
+    if code == 's' { return .Load { job: s.open(.Season) } }
+    if code == 'q' { return s.open_qualifying() }
+    if code == terminal.KEY_ENTER { return s.open_selected() }
+    if code == terminal.KEY_ESCAPE { return s.back() }
+
+    if code == terminal.KEY_UP || code == 'k' { s.move_by(-1) }
+    else if code == terminal.KEY_DOWN || code == 'j' { s.move_by(1) }
+    else if code == terminal.KEY_PAGE_UP || code == 'b' { s.move_by(0 - page) }
+    else if code == terminal.KEY_PAGE_DOWN || code == 'f' || code == ' ' { s.move_by(page) }
+    else if code == 'u' { s.move_by(0 - page / 2) }
+    else if code == terminal.KEY_HOME || code == 'g' { s.move_by(0 - FAR) }
+    else if code == terminal.KEY_END || code == 'G' { s.move_by(FAR) }
+    else { return .None }
+    .Redraw
+}
+
+priv fn load(mut s: State, page: Page, move request: api.Request) -> Effect {
+    .Load { job: s.job(page, move request) }
+}
+
+priv fn State.open_selected(mut s: State) -> Effect {
+    if !s.page.selectable() { return .None }
+    let table = s.tables[s.page.index()]
+    if table.selected >= table.rows.len() { return .None }
+    let season = table.season.clone()
+    let link = table.rows[table.selected].link.clone()
+    if s.page is .Season {
+        load(mut s, .Results, .RaceResults { season, round: link })
+    } else {
+        load(mut s, .Driver, .DriverResults { season, driver_id: link })
+    }
+}
+
+priv fn State.open_qualifying(mut s: State) -> Effect {
+    let table = s.tables[s.page.index()]
+    if table.rows.len() == 0 { return .None }
+    let season = table.season.clone()
+    let round = match s.page {
+        .Results => table.round.clone()
+        .Season => table.rows[table.selected].link.clone()
+        _ => return .None
+    }
+    load(mut s, .Qualifying, .Qualifying { season, round })
+}
+
+priv fn State.back(mut s: State) -> Effect {
+    match s.page {
+        .Results | .Qualifying => .Load { job: s.open(.Season) }
+        .Driver => {
+            // The results page is empty when the driver was opened from the standings.
+            if s.tables[Page.Results.index()].rows.len() == 0 { return .Load { job: s.open(.Results) } }
+            s.page = .Results
+            .Redraw
+        }
+        _ => .None
+    }
+}

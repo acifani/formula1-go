@@ -1,0 +1,110 @@
+/// Entry point: reads the command line, then runs the terminal UI with two download workers.
+namespace f1go
+
+/// Height of the UI when the terminal is tall enough: a full season of 24 races and its frame.
+const HEIGHT: u16 = 34
+
+/// Replaced with the tag by release builds.
+const VERSION: str = "dev"
+
+/// Formula1 CLI client for standings, schedules and results.
+@derive(cli.Command, Copy)
+pub enum Command {
+    @cli.Command(root: true)
+    Results
+    /// Season schedule
+    @cli.Command(alias: "s season")
+    Schedule
+    /// Constructor Standings
+    @cli.Command(alias: "c")
+    Wcc
+    /// Driver Standings
+    @cli.Command(alias: "d")
+    Wdc
+}
+
+priv fn first_page(c: Command) -> Page {
+    match c {
+        .Results => .Results
+        .Schedule => .Season
+        .Wcc => .Constructors
+        .Wdc => .Drivers
+    }
+}
+
+priv fn answer(job: Job) -> Reply needs { http.Client, std.sys.Clock } {
+    try {
+        Reply { id: job.id, page: job.page, data: api.fetch(job.request)? }
+    } catch {
+        api.Error { message } => Reply { id: job.id, page: job.page, error: message }
+    }
+}
+
+/// Answers jobs until `jobs` closes.
+priv fn work(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, waker: terminal.Waker)
+    needs { http.Client, std.sys.Clock, terminal.TermWakeSys }
+{
+    while (try jobs.recv()).ok() is .Some(job) {
+        let _ = replies.try_send(answer(job))
+        let _ = waker.wake()
+    }
+}
+
+priv fn run_ui(first: Page) -> u8
+    needs { std.sys.Env, std.sys.Stdio, http.Client, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup }
+{
+    let config = tui.RunConfig { alt_screen: false, inline_rows: HEIGHT, mouse: false, kitty: false, title: "f1go" }
+    let ui = tui.Runtime.new<Reply>(80, 24, .Dark, terminal.caps_from_env(), config)
+    let state = State.new(first)
+    let wake = terminal.WakeChannel.open()
+    let waker = wake.waker()
+    let jobs = std.sync.Channel.new<Job>(0)
+    let replies = std.sync.Channel.new<Reply>(0)
+    let _ = jobs.try_send(state.open(first))
+
+    let status: i32 = 0
+    scope {
+        let a = fork { work(jobs, replies, waker) }
+        let b = fork { work(jobs, replies, waker) }
+        status = tui.run(
+            mut ui, mut state, config, wake, replies,
+            { mut s, mut v => draw(mut s, mut v) },
+            { mut s, move reply => if s.receive(reply) { tui.Action.Redraw } else { tui.Action.None } },
+            { mut s, event, _ => on_event(mut s, event, jobs) },
+        )
+        std.sync.Channel.close(jobs)
+        std.tasks.Task.cancel(move a)
+        std.tasks.Task.cancel(move b)
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move replies)
+    let _ = terminal.WakeChannel.close(move wake)
+    if status == 0 { return 0 }
+    std.sys.Stdio.eprintln("f1go: could not open the terminal")
+    1
+}
+
+priv fn on_event(mut s: State, event: terminal.Event, jobs: std.sync.Channel<Job>) -> tui.Action {
+    if event is terminal.Event.Key { code, mods, kind, .. } {
+        if kind == terminal.KEY_RELEASE { return .None }
+        return match move s.key(code, mods) {
+            .None => .None
+            .Redraw => .Redraw
+            .Load { job } => {
+                let _ = jobs.try_send(move job)
+                .Redraw
+            }
+        }
+    }
+    .None
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks = std.tasks.PoolTasks,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig.default()),
+    } {
+        cli.run_as<Command>("f1go", VERSION) { c => run_ui(first_page(c)) }
+    }
+}

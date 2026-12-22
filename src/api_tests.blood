@@ -1,0 +1,46 @@
+namespace f1go.api
+
+const RACE: str = r#"{"MRData":{"series":"f1","total":"1","RaceTable":{"season":"2026","round":"23","Races":[{"round":"23","raceName":"Abu Dhabi Grand Prix","Results":[{"number":"3","positionText":"1","points":"25","Driver":{"driverId":"max_verstappen","givenName":"Max","familyName":"Verstappen"},"Constructor":{"name":"Red Bull"},"status":"Finished","Time":{"millis":"5256635","time":"1:27:36.635"}},{"number":"77","positionText":"R","points":"0","status":"Retired"}]}]}}}"#
+
+priv fn stub(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(.Ok { status, body: std.bytes.of_str(body) })
+}
+
+test "parse reads known fields and tolerates missing and unknown ones" {
+    let table = parse(RACE)?.RaceTable
+    assert table.season == "2026"
+    let results = table.Races[0].Results
+    assert results.len() == 2
+    assert results[0].Driver.familyName == "Verstappen"
+    assert results[0].Time.time == "1:27:36.635"
+    assert results[1].Time.time == ""
+}
+
+test "parse refuses a body that is not an API response" {
+    for body in ["<html>", "{\"detail\":\"throttled\"}"] {
+        let message = try { parse(body)?; "" } catch { Error { message } => message }
+        assert message == "Error while reading API response"
+    }
+}
+
+test "the season starts in March" {
+    assert season_on(std.time.date(2026, 2, 28)?) == 2025
+    assert season_on(std.time.date(2026, 3, 1)?) == 2026
+}
+
+test "url ends in a slash so the API does not redirect" {
+    assert url(.LatestResults, 2026) == "https://api.jolpi.ca/ergast/f1/2026/last/results/"
+    assert url(.Qualifying { season: "2025", round: "4" }, 2026) == "https://api.jolpi.ca/ergast/f1/2025/4/qualifying/"
+    assert url(.DriverResults { season: "2025", driver_id: "alonso" }, 2026) == "https://api.jolpi.ca/ergast/f1/2025/drivers/alonso/results/"
+}
+
+test "fetch returns data on success and a message on an HTTP error" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(stub(200, RACE)) } {
+        assert fetch(.LatestResults)?.RaceTable.round == "23"
+    }
+    provide { std.sys.Clock.Fixed, http.Client.Stub(stub(503, "")) } {
+        let message = try { let _ = fetch(.Schedule)?; "" } catch { Error { message } => message }
+        assert message.starts_with("Error while contacting APIs: ")
+        assert message.contains("503")
+    }
+}

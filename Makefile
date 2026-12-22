@@ -1,8 +1,17 @@
+.PHONY: f1go run test check clean demo
+
 f1go:
-	go build ./cmd/f1go
+	blood build -o f1go
 
 run:
-	go run ./cmd/f1go
+	blood run
+
+test:
+	blood test
+
+check:
+	blood check
+	blood lint
 
 clean:
 	rm -rf f1go
