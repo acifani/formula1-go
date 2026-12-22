@@ -107,7 +107,7 @@ func generateRows(schedule *api.ScheduleTable) []table.Row {
 			race.Circuit.Location.Locality + ", " + race.Circuit.Location.Country,
 			formatDate(race.FirstPractice.Date, race.FirstPractice.Time),
 			formatDate(race.SecondPractice.Date, race.SecondPractice.Time),
-			formatDate(race.ThirdPractice.Date, race.FirstPractice.Time),
+			formatDate(race.ThirdPractice.Date, race.ThirdPractice.Time),
 			formatDate(race.Qualifying.Date, race.Qualifying.Time),
 			formatDate(race.Date, race.Time),
 		}
