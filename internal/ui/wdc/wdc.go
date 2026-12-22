@@ -12,7 +12,7 @@ import (
 
 type model struct {
 	data   *api.DriverStandingsTable
-	table  table.Model
+	table  ui.Table
 	styles ui.Styles
 	err    error
 }
@@ -30,7 +30,7 @@ func New(styles ui.Styles) page.Model {
 		{Title: "Pts", Width: 4},
 		{Title: "Wins", Width: 4},
 	}
-	t := ui.NewTable(columns, styles.SelectableTable)
+	t := ui.NewSelectableTable(columns, styles)
 
 	return &model{table: t, styles: styles}
 }
@@ -63,9 +63,7 @@ func (m model) Update(msg tea.Msg) (page.Model, tea.Cmd) {
 			m.err = nil
 			m.data = msg.data
 			rows := generateRows(msg.data)
-			m.table.SetHeight(len(rows) + ui.TableHeaderHeight)
 			m.table.SetRows(rows)
-			m.table.Focus()
 		}
 	}
 

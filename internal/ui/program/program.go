@@ -4,6 +4,7 @@ import (
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/acifani/formula1-go/internal/ui"
 	"github.com/acifani/formula1-go/internal/ui/driver"
@@ -32,6 +33,7 @@ type model struct {
 	help        help.Model
 	keys        keyMap
 	styles      ui.Styles
+	height      int // window height, 0 until it is known
 	lastRequest int // number of the newest page command
 }
 
@@ -82,6 +84,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.help.SetWidth(msg.Width)
+		m.height = msg.Height
 	case tea.BackgroundColorMsg:
 		m.help.Styles = help.DefaultStyles(msg.IsDark())
 	case tea.KeyPressMsg:
@@ -116,6 +119,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateCurrentPageModel(newPageModel)
 		cmds = append(cmds, m.request(cmd))
 	}
+	m.fitCurrentPage()
 
 	return m, tea.Batch(cmds...)
 }
@@ -127,15 +131,35 @@ func (m *model) View() tea.View {
 		currentPageView = currentPageModel.View()
 	}
 
+	return tea.NewView(m.render(currentPageView))
+}
+
+// render puts the page title above body and the key help below it.
+func (m *model) render(body string) string {
+	currentPageModel := m.getCurrentPageModel()
 	helpView := m.help.View(m.keys)
 
 	pageTitle := "formula1-go"
 	if currentPageModel != nil {
 		pageTitle = currentPageModel.GetPageTitle()
 	}
-	return tea.NewView(m.styles.Title.Render(pageTitle) +
-		m.styles.Base.Render(currentPageView) +
-		m.styles.Footer.Render(helpView))
+	return m.styles.Title.Render(pageTitle) +
+		m.styles.Base.Render(body) +
+		m.styles.Footer.Render(helpView)
+}
+
+// fitCurrentPage gives the page's table the lines left over by the title,
+// the border and the key help, so that the view is no taller than the window.
+func (m *model) fitCurrentPage() {
+	currentPageModel := m.getCurrentPageModel()
+	if m.height == 0 || currentPageModel == nil {
+		return
+	}
+
+	const bodyHeight = 1
+	room := m.height - (lipgloss.Height(m.render("")) - bodyHeight)
+	newPageModel, _ := currentPageModel.Update(ui.MaxHeightMsg(max(room, 1)))
+	m.updateCurrentPageModel(newPageModel)
 }
 
 // request numbers a page command so that Update can ignore its result once
@@ -158,6 +182,7 @@ func (m *model) request(cmd tea.Cmd) tea.Cmd {
 // table would read it as a movement key before its rows are loaded.
 func (m *model) switchPage(p Page) (tea.Model, tea.Cmd) {
 	m.currentPage = p
+	m.fitCurrentPage()
 	return m, m.request(m.getCurrentPageModel().Init())
 }
 

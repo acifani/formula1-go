@@ -11,7 +11,7 @@ import (
 
 type model struct {
 	raceName string
-	table    table.Model
+	table    ui.Table
 	styles   ui.Styles
 	err      error
 }
@@ -32,7 +32,7 @@ func New(styles ui.Styles) page.Model {
 		{Title: "Q2", Width: 10},
 		{Title: "Q3", Width: 10},
 	}
-	t := ui.NewTable(columns, styles.Table)
+	t := ui.NewTable(columns, styles)
 
 	return &model{table: t, styles: styles}
 }
@@ -61,7 +61,6 @@ func (m model) Update(msg tea.Msg) (page.Model, tea.Cmd) {
 			m.err = nil
 			m.raceName = msg.data.Races[0].RaceName
 			rows := generateRows(msg.data)
-			m.table.SetHeight(len(rows) + ui.TableHeaderHeight)
 			m.table.SetRows(rows)
 		}
 	}

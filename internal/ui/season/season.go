@@ -15,7 +15,7 @@ import (
 
 type model struct {
 	year   string
-	table  table.Model
+	table  ui.Table
 	styles ui.Styles
 	err    error
 }
@@ -36,7 +36,7 @@ func New(styles ui.Styles) page.Model {
 		{Title: "Quali Time", Width: 20},
 		{Title: "Race Time", Width: 20},
 	}
-	t := ui.NewTable(columns, styles.SelectableTable)
+	t := ui.NewSelectableTable(columns, styles)
 
 	return &model{table: t, styles: styles}
 }
@@ -75,9 +75,7 @@ func (m model) Update(msg tea.Msg) (page.Model, tea.Cmd) {
 			m.err = nil
 			m.year = msg.data.Season
 			rows := generateRows(msg.data)
-			m.table.SetHeight(len(rows) + ui.TableHeaderHeight)
 			m.table.SetRows(rows)
-			m.table.Focus()
 		}
 	}
 

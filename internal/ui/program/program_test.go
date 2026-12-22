@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/acifani/formula1-go/internal/ui"
 )
@@ -188,6 +189,17 @@ func TestKeysWithoutRowsDoNothing(t *testing.T) {
 	}
 }
 
+func TestMovementKeyWhileLoadingKeepsSelection(t *testing.T) {
+	for _, k := range []rune{tea.KeyUp, tea.KeyDown, 'G'} {
+		newAPI(t)
+		m, cmd := start(PageSeason)
+		settle(m, press(m, k))
+		settle(m, cmd)
+		settle(m, press(m, tea.KeyEnter))
+		expectPage(t, m, PageResults)
+	}
+}
+
 func TestRaceNotRunYetStaysOnSchedule(t *testing.T) {
 	api := newAPI(t)
 	api.bodies["/2/results/"] = noRows
@@ -236,4 +248,69 @@ func TestHTTPErrorIsShown(t *testing.T) {
 	m, cmd := start(PageWDC)
 	settle(m, cmd)
 	expectView(t, m, "404 Not Found")
+}
+
+func TestViewFitsWindow(t *testing.T) {
+	api := newAPI(t)
+	api.schedule = schedule(24)
+	m, cmd := start(PageSeason)
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 16})
+	settle(m, cmd)
+
+	expectHeight := func(want int) {
+		t.Helper()
+		if got := lipgloss.Height(view(m)); got != want {
+			t.Fatalf("view is %d lines tall, want %d\n%s", got, want, view(m))
+		}
+	}
+	expectHeight(16)
+
+	// The selected row stays visible all the way down and back up.
+	for i := 2; i <= 24; i++ {
+		press(m, 'j')
+		expectView(t, m, fmt.Sprintf("Race number %d.", i))
+	}
+	for i := 23; i >= 1; i-- {
+		press(m, 'k')
+		expectView(t, m, fmt.Sprintf("Race number %d.", i))
+	}
+
+	press(m, 'G')
+	press(m, '?')
+	expectHeight(16)
+	expectView(t, m, "Race number 24.")
+
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
+	for i := 1; i <= 24; i++ {
+		expectView(t, m, fmt.Sprintf("Race number %d.", i))
+	}
+}
+
+func TestReadOnlyPageScrolls(t *testing.T) {
+	api := newAPI(t)
+	rows := make([]string, 22)
+	for i := range rows {
+		rows[i] = fmt.Sprintf(`{"number":"%d","Driver":{"familyName":"Driver-%d."}}`, i+1, i+1)
+	}
+	api.bodies["/1/qualifying/"] = raceTable(`{"raceName":"Australian Grand Prix","QualifyingResults":[` + strings.Join(rows, ",") + `]}`)
+	m, cmd := start(PageSeason)
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 16})
+	settle(m, cmd)
+	settle(m, press(m, 'q'))
+	expectPage(t, m, PageQuali)
+	if got := lipgloss.Height(view(m)); got != 16 {
+		t.Fatalf("view is %d lines tall\n%s", got, view(m))
+	}
+
+	expectView(t, m, "Driver-1.")
+	press(m, 'j')
+	if strings.Contains(view(m), "Driver-1.") {
+		t.Fatalf("did not scroll\n%s", view(m))
+	}
+	press(m, 'G')
+	expectView(t, m, "Driver-22.")
+	press(m, 'k')
+	if strings.Contains(view(m), "Driver-22.") {
+		t.Fatalf("did not scroll back\n%s", view(m))
+	}
 }
