@@ -32,6 +32,13 @@ type model struct {
 	help        help.Model
 	keys        keyMap
 	styles      ui.Styles
+	lastRequest int // number of the newest page command
+}
+
+// reply is what a page command returned, with the number request gave it.
+type reply struct {
+	id  int
+	msg tea.Msg
 }
 
 func New(styles ui.Styles, initialPage Page) *tea.Program {
@@ -57,13 +64,20 @@ func (m *model) Init() tea.Cmd {
 		PageDriver:  driver.New(m.styles),
 	}
 
-	return tea.Batch(tea.RequestBackgroundColor, m.getCurrentPageModel().Init())
+	return tea.Batch(tea.RequestBackgroundColor, m.request(m.getCurrentPageModel().Init()))
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var (
 		cmds []tea.Cmd
 	)
+
+	if r, ok := msg.(reply); ok {
+		if r.id != m.lastRequest {
+			return m, nil
+		}
+		msg = r.msg
+	}
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -91,7 +105,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.currentPage = PageDriver
 	case results.BackMsg, quali.BackMsg:
 		m.currentPage = PageSeason
-		cmds = append(cmds, m.getCurrentPageModel().Init())
+		cmds = append(cmds, m.request(m.getCurrentPageModel().Init()))
 	case driver.BackMsg:
 		m.currentPage = PageResults
 	}
@@ -100,7 +114,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if currentPageModel != nil {
 		newPageModel, cmd := currentPageModel.Update(msg)
 		m.updateCurrentPageModel(newPageModel)
-		cmds = append(cmds, cmd)
+		cmds = append(cmds, m.request(cmd))
 	}
 
 	return m, tea.Batch(cmds...)
@@ -124,11 +138,27 @@ func (m *model) View() tea.View {
 		m.styles.Footer.Render(helpView))
 }
 
+// request numbers a page command so that Update can ignore its result once
+// a newer one has been issued. Otherwise a slow response could pull the user
+// back to a page they have left. Pages must return plain commands, not
+// tea.Batch or tea.Sequence, whose results only Bubble Tea can handle.
+func (m *model) request(cmd tea.Cmd) tea.Cmd {
+	if cmd == nil {
+		return nil
+	}
+
+	m.lastRequest++
+	id := m.lastRequest
+	return func() tea.Msg {
+		return reply{id: id, msg: cmd()}
+	}
+}
+
 // switchPage does not forward the key that triggered it: the new page's
 // table would read it as a movement key before its rows are loaded.
 func (m *model) switchPage(p Page) (tea.Model, tea.Cmd) {
 	m.currentPage = p
-	return m, m.getCurrentPageModel().Init()
+	return m, m.request(m.getCurrentPageModel().Init())
 }
 
 func (m *model) getCurrentPageModel() page.Model {

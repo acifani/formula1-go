@@ -220,3 +220,12 @@ func TestMissingTeamAndResult(t *testing.T) {
 	expectPage(t, m, PageDriver)
 	expectView(t, m, "Australian Grand Prix")
 }
+
+func TestSlowResponseIsIgnored(t *testing.T) {
+	newAPI(t)
+	m, slow := start(PageResults)
+	settle(m, press(m, 'd'))
+	settle(m, slow)
+	expectPage(t, m, PageWDC)
+	expectView(t, m, "Russell")
+}
