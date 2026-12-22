@@ -20,6 +20,7 @@ func TestScheduleSessionTimes(t *testing.T) {
 	row := generateRows(&schedule)[0]
 	for column, want := range map[int]string{
 		3: " 6 Mar 26 01:30",
+		4: "", // no second practice
 		5: " 7 Mar 26 02:45",
 	} {
 		if row[column] != want {
