@@ -85,7 +85,8 @@ func GetDriverRaceResults(year, driverID string) (*RaceTable, error) {
 }
 
 func apiCall(url string, v interface{}) error {
-	res, err := http.Get(baseURL + url)
+	// Without the trailing slash the API answers with a redirect.
+	res, err := http.Get(baseURL + url + "/")
 
 	if err != nil {
 		return fmt.Errorf("Error while contacting APIs:\n%v", err)
