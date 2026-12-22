@@ -58,6 +58,7 @@ func (m model) Update(msg tea.Msg) (page.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.err = msg.err
 		} else {
+			m.err = nil
 			m.raceName = msg.data.Races[0].RaceName
 			rows := generateRows(msg.data)
 			m.table.SetHeight(len(rows) + ui.TableHeaderHeight)

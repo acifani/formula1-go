@@ -128,7 +128,7 @@ func expectView(t *testing.T, m *model, want string) {
 	}
 }
 
-func TestFailedDrillInShowsError(t *testing.T) {
+func TestFailedDrillInShowsErrorUntilNextLoad(t *testing.T) {
 	for _, k := range []rune{tea.KeyEnter, 'q'} {
 		api := newAPI(t)
 		api.bodies["/1/qualifying/"] = raceTable(`{"raceName":"Australian Grand Prix","QualifyingResults":[]}`)
@@ -138,6 +138,31 @@ func TestFailedDrillInShowsError(t *testing.T) {
 		api.down = true
 		settle(m, press(m, k))
 		expectView(t, m, "offline")
+
+		api.down = false
+		settle(m, press(m, tea.KeyEscape))
+		expectPage(t, m, PageSeason)
+		settle(m, press(m, k))
+		expectView(t, m, "Australian Grand Prix")
+		if strings.Contains(view(m), "offline") {
+			t.Fatalf("error still shown\n%s", view(m))
+		}
+	}
+}
+
+func TestErrorClearsOnReload(t *testing.T) {
+	for page, k := range map[Page]rune{PageSeason: 's', PageWDC: 'd', PageWCC: 'c'} {
+		api := newAPI(t)
+		api.down = true
+		m, cmd := start(page)
+		settle(m, cmd)
+		expectView(t, m, "offline")
+
+		api.down = false
+		settle(m, press(m, k))
+		if strings.Contains(view(m), "offline") {
+			t.Fatalf("error still shown on page %d\n%s", page, view(m))
+		}
 	}
 }
 
